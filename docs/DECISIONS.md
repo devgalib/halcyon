@@ -25,3 +25,4 @@
 23. **APKs are copied, then installed.** Streaming a 140 MB file into Android 14's installer hung.
 24. **Phones are 1080x2400 by default**, with rounded corners, and Android's own camera-hole layout keeps the clock clear of them.
 25. **Icons are Google's Material Icons as path text**, drawn once into the glyph atlas by `zeno`, which cosmic-text already uses.
+26. **No Google Play in the public version.** Both official sources of images with Play allow only app testing or development. F-Droid is the default store.
