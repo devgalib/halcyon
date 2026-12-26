@@ -18,6 +18,8 @@ core of twelve threads. The desktop and other programs were running.
 | Longest gap between frames | | 34 to 57 ms | **about 412 ms** |
 | Processor while scrolling at 60 | | 133% | 128 to 142% |
 
+Another first start of Android 17, in the final check with less free memory, took 20.4 s, just over the target.
+
 "Scrolling" is a list in Android's own Settings, not a game. No game was measured.
 
 ## QEMU path (used on Windows)

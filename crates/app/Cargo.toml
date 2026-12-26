@@ -21,6 +21,7 @@ arboard = "3.7.0"
 
 [target."cfg(unix)".dependencies]
 cpal = "0.18.2"
+rustix = { version = "1.1.7", features = ["fs"] }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

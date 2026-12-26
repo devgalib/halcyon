@@ -11,6 +11,7 @@ What is untested or limited: [BLOCKERS.md](BLOCKERS.md).
 Ideas for later: file dialogs, more tests on other graphics cards, a GPU path on Windows.
 
 ## Guest facts worth knowing
+- crosvm's sound file is not a ring: it is written once from start to end, then sound is lost. Hence the huge sparse file.
 - `androidboot.boot_devices` in boot configuration is split on spaces: write `a, b`, not `a,b`.
 - Images with several APEX variants need one selected by `androidboot.vendor.apex.<name>` (composer, keymint, gatekeeper, camera).
 - The lights service aborts without `vsock_lights_cid`/`vsock_lights_port`; Thread aborts without `openthread_node_id`.

@@ -1,5 +1,7 @@
-//! Plays the guest's sound. The VM writes PCM into a ring file at playback speed; we follow it.
+//! Plays the guest's sound. The VM writes PCM into a large sparse file at playback speed; we follow it.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use halcyon_vm::crosvm::{SOUND_BYTES, SOUND_FILE};
+use rustix::fs::{FallocateFlags, SeekFrom, fallocate, seek};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -9,13 +11,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const RATE: u32 = 48_000;
-const RING: u64 = 1 << 20;
+/// How much is marked as "nothing here yet" in front of the VM: over a second of sound.
+const AHEAD: u64 = 64 * CHUNK as u64;
+/// Played sound is freed in pieces of this size.
+const FREE: u64 = 16 * CHUNK as u64;
 const FRAME: usize = 4;
 const CHUNK: usize = 4096;
-/// Marks bytes we already played. As sound it would be a full-scale click, which never occurs in practice.
-const PLAYED: [u8; FRAME] = [0x00, 0x80, 0xFF, 0x7F];
+/// Marks a place where the VM has not written yet. As sound it would be a full-scale click, which never occurs in practice.
+const EMPTY: [u8; FRAME] = [0x00, 0x80, 0xFF, 0x7F];
 /// About 170 ms; more than that is dropped so sound never lags behind the picture.
 const QUEUE: usize = 8192;
+
+/// Sound collected before playing after silence. The VM delivers 21 ms at a time.
+const CUSHION: usize = 2880;
 
 /// Lock-free single producer, single consumer queue of stereo frames.
 struct Queue {
@@ -77,7 +85,7 @@ impl Audio {
         let (s, r) = (stop.clone(), received.clone());
         std::thread::Builder::new()
             .name("audio".into())
-            .spawn(move || follow(&dir.join("stream-0.out"), &queue, &s, &r))
+            .spawn(move || follow(&dir.join(SOUND_FILE), &queue, &s, &r))
             .map_err(|e| e.to_string())?;
         if let Err(e) = &stream {
             eprintln!("sound output is unavailable: {e}");
@@ -115,7 +123,7 @@ fn open_output(queue: Arc<Queue>, muted: Arc<AtomicBool>) -> Result<cpal::Stream
                 playing = if playing {
                     queue.len() > 0
                 } else {
-                    queue.len() > 1440
+                    queue.len() > CUSHION
                 };
                 let gain = if muted.load(Ordering::Relaxed) {
                     0.0
@@ -146,28 +154,22 @@ fn follow(path: &std::path::Path, queue: &Queue, stop: &AtomicBool, received: &A
         }
         // Wait until the VM has sized the file, then claim it.
         if let Ok(f) = File::options().read(true).write(true).open(path)
-            && f.metadata().is_ok_and(|m| m.len() >= RING)
+            && f.metadata().is_ok_and(|m| m.len() >= SOUND_BYTES)
         {
             break f;
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let mut r = Ring {
-        file,
-        at: 0,
-        buf: [0; CHUNK],
+    let Ok(mut r) = Follower::new(file) else {
+        return;
     };
     let mut idle = 0u32;
-    if r.clear_all().is_err() {
-        return;
-    }
     while !stop.load(Ordering::Relaxed) {
         match r.read(|f| queue.push(f)) {
             Ok(0) => {
                 idle = idle.saturating_add(1);
-                // A new stream may begin anywhere; look for it, but rarely, to keep idle cost near zero.
-                if idle % 16 == 0 {
-                    let _ = r.find();
+                if idle % 64 == 0 && r.catch_up().is_err() {
+                    return;
                 }
                 std::thread::sleep(Duration::from_millis(if idle > 200 { 12 } else { 4 }));
             }
@@ -175,54 +177,84 @@ fn follow(path: &std::path::Path, queue: &Queue, stop: &AtomicBool, received: &A
                 idle = 0;
                 received.fetch_add(n, Ordering::Relaxed);
             }
-            Err(_) => return,
+            Err(e) => {
+                eprintln!("sound stopped: {e}");
+                return;
+            }
         }
     }
 }
 
-struct Ring {
+struct Follower {
     file: File,
+    /// Next byte to play.
     at: u64,
+    /// Everything before this is freed.
+    freed: u64,
+    /// Up to here, places without sound hold `EMPTY`.
+    marked: u64,
     buf: [u8; CHUNK],
 }
 
-impl Ring {
-    fn clear_all(&mut self) -> io::Result<()> {
-        self.buf.as_chunks_mut::<FRAME>().0.fill(PLAYED);
-        (0..RING)
-            .step_by(CHUNK)
-            .try_for_each(|o| self.file.write_all_at(&self.buf, o))
+impl Follower {
+    fn new(file: File) -> io::Result<Self> {
+        let mut f = Self {
+            file,
+            at: 0,
+            freed: 0,
+            marked: 0,
+            buf: [0; CHUNK],
+        };
+        f.mark()?;
+        Ok(f)
     }
 
-    /// Takes new frames at the current position and marks them as played.
-    fn read(&mut self, mut sink: impl FnMut([u8; FRAME])) -> io::Result<usize> {
-        let room = CHUNK.min((RING - self.at) as usize);
-        self.file.read_exact_at(&mut self.buf[..room], self.at)?;
-        let frames = self.buf[..room].as_chunks_mut::<FRAME>().0;
-        let n = frames
-            .iter()
-            .position(|f| *f == PLAYED)
-            .unwrap_or(frames.len());
-        for f in &mut frames[..n] {
-            sink(*f);
-            *f = PLAYED;
+    fn mark(&mut self) -> io::Result<()> {
+        self.buf.as_chunks_mut::<FRAME>().0.fill(EMPTY);
+        while self.marked < (self.at + AHEAD).min(SOUND_BYTES) {
+            self.file.write_all_at(&self.buf, self.marked)?;
+            self.marked += CHUNK as u64;
         }
-        if n > 0 {
-            self.file.write_all_at(&self.buf[..n * FRAME], self.at)?;
-            self.at = (self.at + (n * FRAME) as u64) % RING;
+        Ok(())
+    }
+
+    /// Passes on new sound. Returns the number of frames.
+    fn read(&mut self, mut sink: impl FnMut([u8; FRAME])) -> io::Result<usize> {
+        let room = CHUNK.min((self.marked - self.at) as usize);
+        self.file.read_exact_at(&mut self.buf[..room], self.at)?;
+        let mut n = 0;
+        for f in self.buf[..room].as_chunks::<FRAME>().0 {
+            if *f == EMPTY {
+                break;
+            }
+            sink(*f);
+            n += 1;
+        }
+        self.at += (n * FRAME) as u64;
+        if self.marked - self.at < AHEAD / 2 {
+            self.catch_up()?;
+            self.mark()?;
+        }
+        if self.at - self.freed >= FREE {
+            let holes = FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE;
+            let end = self.at - self.at % CHUNK as u64;
+            // Without this the file only grows, on file systems that cannot do it.
+            let _ = fallocate(&self.file, holes, self.freed, end - self.freed);
+            self.freed = end;
         }
         Ok(n)
     }
 
-    /// Looks for data written somewhere other than the expected position.
-    fn find(&mut self) -> io::Result<()> {
-        for o in (0..RING).step_by(CHUNK) {
-            let mut first = [0u8; FRAME];
-            self.file.read_exact_at(&mut first, o)?;
-            if first != PLAYED {
-                self.at = o;
-                return Ok(());
-            }
+    /// If the VM got past our marks, for example while this PC was very busy, continue after it.
+    fn catch_up(&mut self) -> io::Result<()> {
+        let Ok(start) = seek(&self.file, SeekFrom::Data(self.marked)) else {
+            return Ok(());
+        };
+        // The very last byte only gives the file its size.
+        if start < SOUND_BYTES - CHUNK as u64 {
+            self.at = seek(&self.file, SeekFrom::Hole(start))?;
+            self.marked = self.at;
+            self.mark()?;
         }
         Ok(())
     }
@@ -233,31 +265,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn follows_a_ring_across_the_wrap() {
-        let path = std::env::temp_dir().join(format!("halcyon-ring-{}", std::process::id()));
+    fn follows_frees_and_recovers() {
+        let path = std::env::temp_dir().join(format!("halcyon-sound-{}", std::process::id()));
         let file = File::options()
             .read(true)
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .open(&path)
             .unwrap();
-        file.set_len(RING).unwrap();
-        let writer = file.try_clone().unwrap();
-        let mut r = Ring {
-            file,
-            at: RING - 8,
-            buf: [0; CHUNK],
+        file.set_len(SOUND_BYTES + 1).unwrap();
+        let vm = file.try_clone().unwrap();
+        let mut r = Follower::new(file).unwrap();
+        let mut got = 0;
+        let mut all = |r: &mut Follower| {
+            got = 0;
+            while r.read(|f| got += usize::from(f == [7; 4])).unwrap() > 0 {}
+            got
         };
-        r.clear_all().unwrap();
-        writer.write_all_at(&[1; 8], RING - 8).unwrap();
-        writer.write_all_at(&[2; 12], 0).unwrap();
-        let mut got = Vec::new();
-        while r.read(|f| got.push(f[0])).unwrap() > 0 {}
-        assert_eq!(got, [1, 1, 2, 2, 2]);
-        writer.write_all_at(&[3; 4], CHUNK as u64 * 5).unwrap();
-        r.find().unwrap();
-        assert_eq!(r.read(|_| ()).unwrap(), 1);
+        assert_eq!(all(&mut r), 0);
+        // Pieces of an odd size, for much longer than the marked area.
+        let mut at = 0;
+        for _ in 0..1000 {
+            vm.write_all_at(&[7; 1200], at).unwrap();
+            at += 1200;
+            assert_eq!(all(&mut r), 300);
+        }
+        assert!(r.freed > 1_000_000);
+        // The VM ran far ahead while we slept: some sound is lost, but the next is heard.
+        vm.write_all_at(&vec![7; 1 << 20], at).unwrap();
+        at += 1 << 20;
+        all(&mut r);
+        r.catch_up().unwrap();
+        at = at.next_multiple_of(CHUNK as u64);
+        vm.write_all_at(&[7; 4000], at).unwrap();
+        assert_eq!(all(&mut r), 1000);
         std::fs::remove_file(path).unwrap();
     }
 

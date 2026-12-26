@@ -10,7 +10,7 @@
 | No free ARM translation | ARM-only apps do not run | None known that is allowed to be shipped |
 | On Google's public build server I found Cuttlefish phone images only for Android 14 and 17 | Versions offered: 17 and 14 | Building Android from source |
 
-Also not checked: sound by ear (frames arrive and are played), the download of an Android version by the
+Also not checked: sound by ear (a test tone was measured at the PC's audio output instead), the download of an Android version by the
 program itself from Google's server (tested with the same files from a local copy), dropping files from a
 real file manager (tested through `halcyon ctl drop`), other graphics cards than AMD, and the `.deb` package
 on Debian or Ubuntu.

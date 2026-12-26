@@ -845,6 +845,7 @@ dependencies = [
  "halcyon-vm",
  "png",
  "pollster",
+ "rustix 1.1.7",
  "wgpu",
  "windows-sys 0.61.2",
  "winit",

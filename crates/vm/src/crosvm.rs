@@ -92,6 +92,12 @@ pub(crate) fn ensure_fifo(path: &Path) -> io::Result<()> {
     )?)
 }
 
+/// Android's sound output, inside the instance's `audio` folder.
+pub const SOUND_FILE: &str = "stream-0.out";
+/// crosvm writes sound onwards until this limit and then stays silent. The file is sparse and we
+/// free what was played, so this costs nothing. It lasts for 66 days of sound without a restart.
+pub const SOUND_BYTES: u64 = 1 << 40;
+
 fn program(tools: &Path) -> PathBuf {
     tools.join("bin/x86_64-linux-gnu/crosvm")
 }
@@ -177,8 +183,10 @@ fn command(spec: &VmSpec, control: &Path, net: Option<&Path>) -> Command {
     if spec.audio {
         let dir = spec.dir.join("audio");
         let _ = std::fs::create_dir_all(&dir);
+        // A new machine writes from the start again.
+        let _ = std::fs::remove_file(dir.join(SOUND_FILE));
         c.arg("--virtio-snd").arg(format!(
-            "backend=file,playback_path={},playback_size=1048576",
+            "backend=file,playback_path={},playback_size={SOUND_BYTES}",
             p(&dir)
         ));
     }
