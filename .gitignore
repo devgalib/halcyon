@@ -1,0 +1,4 @@
+/.local/
+*.img
+*.qcow2
+*.log
