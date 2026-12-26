@@ -170,18 +170,25 @@ pub fn apply(m: &Manager, config: &Config, progress: &mut Progress) -> io::Resul
     }
     // Android reads wallpaper, colours and icons again when its user interface restarts.
     sh("su 0 sh -c 'stop; start'")?;
+    // On a busy PC a connection can hang meanwhile, so each try is short and the last step repeats.
+    let short = |command: &str| {
+        Adb::connect(config.cid, Duration::from_secs(8))?
+            .shell(command)
+            .map(|o| o.text().to_owned())
+    };
+    let done = format!(
+        "cmd package set-home-activity --user 0 app.lawnchair/.LawnchairLauncher; input keyevent HOME; \
+         cmd statusbar set-tiles dark,rotation,dnd,screenrecord,night; \
+         settings put global halcyon_look {VERSION}; settings get global halcyon_look"
+    );
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(90) {
+    while start.elapsed() < Duration::from_secs(240) {
         std::thread::sleep(Duration::from_millis(300));
-        if sh("getprop init.svc.bootanim; getprop sys.boot_completed")
+        // Restarting this early, Android can forget the home screen, and it adds its own tiles again.
+        if short("getprop init.svc.bootanim; getprop sys.boot_completed")
             .is_ok_and(|t| t == "stopped\n1")
+            && short(&done).is_ok_and(|t| t.ends_with(&VERSION.to_string()))
         {
-            // Restarting this early, Android can forget the home screen, and it adds its own tiles again.
-            sh(&format!(
-                "cmd package set-home-activity --user 0 app.lawnchair/.LawnchairLauncher; input keyevent HOME; \
-                 cmd statusbar set-tiles dark,rotation,dnd,screenrecord,night; \
-                 settings put global halcyon_look {VERSION}"
-            ))?;
             return crate::manager::prepare_guest(config);
         }
     }
