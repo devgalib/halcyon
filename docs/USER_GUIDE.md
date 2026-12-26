@@ -1,7 +1,7 @@
 # User guide
 
 ## Install
-**Linux** (x86-64, glibc 2.35 or later: Fedora 36, Ubuntu 22.04, Debian 12 and newer)
+**Linux** (x86-64: Fedora, Ubuntu 24.04, Debian 12 and newer; others need glibc 2.35 and `passt`, which Ubuntu 22.04 does not offer)
 - Fedora: `sudo dnf install ./halcyon-0.1.0-1.x86_64.rpm`
 - Debian, Ubuntu: `sudo apt install ./halcyon_0.1.0_amd64.deb`
 - Others: unpack `halcyon-0.1.0-linux-x86_64.tar.gz`, install `passt` and `curl`, run `./install.sh`

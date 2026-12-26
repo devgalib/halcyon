@@ -48,11 +48,28 @@ jobs:
           newest=$(objdump -T ../target/release/halcyon | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)
           echo "Needs $newest"
           test "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -1)" = GLIBC_2.35
-          sudo apt-get install -y --no-install-recommends ./*.deb
-          halcyon help
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packages
           path: .local/dist/
           if-no-files-found: error
           retention-days: 14
+
+  install:
+    name: Install on ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Ubuntu 24.04, image: "ubuntu:24.04", install: apt-get update && apt-get install -y ./*.deb }
+          - { name: Debian 12, image: "debian:12", install: apt-get update && apt-get install -y ./*.deb }
+          - { name: Fedora, image: "fedora:latest", install: dnf install -y ./*.rpm }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: packages }
+      - run: ${{ matrix.install }}
+      - run: halcyon version && halcyon check
