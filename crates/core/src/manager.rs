@@ -483,9 +483,11 @@ fn remove_instance_files(dir: &Path) -> io::Result<()> {
         let name = name.to_string_lossy();
         match (&*name, is_dir) {
             ("audio" | KEYS, true) => fs::remove_dir_all(e.path())?,
-            ("data.img" | "instance.conf" | "initrd" | "lock" | "vm.pid", false) => {
-                fs::remove_file(e.path())?
-            }
+            (
+                "data.img" | "instance.conf" | "initrd" | "lock" | "vm.pid" | "thumb.png"
+                | "thumb.part",
+                false,
+            ) => fs::remove_file(e.path())?,
             (n, false) if n.ends_with(".log") || n.starts_with("hvc") => fs::remove_file(e.path())?,
             _ => others += 1,
         }
