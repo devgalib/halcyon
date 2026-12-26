@@ -16,6 +16,10 @@ install -Dm644 halcyon.svg "${files[2]}"
 install -Dm644 halcyon.png "${files[3]}"
 # Makes desktops look for new icons instead of using their old list
 touch "$share/icons/hicolor"
+# A running KDE taskbar and menu keep the old list in memory until they are told
+if command -v dbus-send > /dev/null; then
+  dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 2> /dev/null || true
+fi
 mkdir -p "$share/applications"
 sed "s|^Exec=.*|Exec=\"${files[0]}\"|" halcyon.desktop > "${files[1]}"
 echo "Installed. Open Halcyon from the menu, or run ${files[0]}"

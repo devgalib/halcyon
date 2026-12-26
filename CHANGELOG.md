@@ -5,7 +5,7 @@ Follows [Keep a Changelog](https://keepachangelog.com) and [Semantic Versioning]
 ## [Unreleased]
 
 ### Fixed
-- The Halcyon window shows the real logo, and the app menu finds it right after installing
+- The Halcyon window shows the real logo, and the taskbar and app menu show it right after installing
 
 ## [0.1.0] - 2026-12-27
 First public version.
