@@ -211,7 +211,7 @@ struct Viewer {
     app: String,
     shot: Option<PathBuf>,
     focused: bool,
-    eco: bool,
+    power: Sender<bool>,
     pads: Option<gilrs::Gilrs>,
     clipboard: Option<Sender<Clip>>,
     closing: bool,
@@ -270,6 +270,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
     watch_boot(config.clone(), proxy.clone());
     listen(&app_path, proxy.clone(), Event::Command).map_err(text)?;
 
+    let power = halcyon_core::power::manage(&config, instance.vm.control());
     let clipboard = config
         .clipboard
         .then(|| clipboard_worker(config.cid, proxy.clone()));
@@ -306,7 +307,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
         app: String::new(),
         shot: None,
         focused: true,
-        eco: false,
+        power,
         pads: gilrs::Gilrs::new().ok(),
         clipboard,
         closing: false,
@@ -801,30 +802,6 @@ impl Viewer {
             && let Some(c) = &self.clipboard
         {
             let _ = c.send(job);
-        }
-    }
-
-    fn set_eco(&mut self, on: bool) {
-        if self.eco == on {
-            return;
-        }
-        self.eco = on;
-        // Lower priority lets the instance in front keep its speed.
-        let pid = self.instance.vm.pid();
-        for t in std::fs::read_dir(format!("/proc/{pid}/task"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if let Some(tid) = t
-                .file_name()
-                .to_str()
-                .and_then(|s| s.parse().ok())
-                .and_then(rustix::process::Pid::from_raw)
-            {
-                // Raising priority back needs a privilege on many systems, so eco only uses idle-friendly scheduling.
-                let _ = rustix::process::setpriority_process(Some(tid), if on { 10 } else { 0 });
-            }
         }
     }
 
@@ -1525,7 +1502,7 @@ impl ApplicationHandler<Event> for Viewer {
                     self.set_captured(false);
                     self.release_input();
                 }
-                self.set_eco(!on);
+                let _ = self.power.send(on);
                 self.clip(if on { Clip::ToGuest } else { Clip::ToHost });
             }
             WindowEvent::CursorMoved { position, .. } => {

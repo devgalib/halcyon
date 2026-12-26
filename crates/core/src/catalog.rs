@@ -43,8 +43,8 @@ pub const VERSIONS: &[Version] = &[
         image: Download {
             url: "https://ci.android.com/builds/submitted/17174556/aosp_cf_x86_64_phone-userdebug/latest/raw/aosp_cf_x86_64_phone-img-17174556.zip",
             file: "aosp_cf_x86_64_phone-img-17174556.zip",
-            size: 0,
-            sha256: "",
+            size: 1_072_517_878,
+            sha256: "69fe39e8c791fff4820c90f535822c50416c64dd008a60276a55497d13605537",
         },
     },
 ];
@@ -247,7 +247,9 @@ pub fn import(m: &Manager, id: &str, zip: &Path, progress: &mut Progress) -> io:
     let work = Work::new(m.root().join("downloads").join(format!("{id}.unpacked")))?;
     let not_image = |e| fail(format!("this is not an Android image zip: {e}"));
     let mut z = zip::ZipArchive::new(BufReader::new(File::open(zip)?)).map_err(not_image)?;
-    let all: u64 = z.decompressed_size().map_or(0, |s| s as u64);
+    let all: u64 = (0..z.len())
+        .filter_map(|i| z.by_index_raw(i).ok().map(|f| f.size()))
+        .sum();
     let mut have = 0;
     for i in 0..z.len() {
         let mut f = z.by_index(i).map_err(not_image)?;
@@ -305,6 +307,7 @@ pub fn install_tools(m: &Manager, package: &Path, progress: &mut Progress) -> io
         let path = e.path()?.into_owned();
         let path = path.strip_prefix("./").unwrap_or(&path).to_owned();
         if path.starts_with("bin/x86_64-linux-gnu")
+            || path == Path::new("bin/secure_env")
             || path.starts_with("lib64")
             || path.starts_with("etc/openwrt")
         {
@@ -334,7 +337,14 @@ pub fn uninstall(m: &Manager, id: &str) -> io::Result<()> {
         return Err(fail(format!("{id:?} is not installed")));
     }
     let dir = m.root().join("base").join(id);
-    for f in ["system.img", "kernel", "ramdisk", "bootconfig", "cmdline"] {
+    for f in [
+        "system.img",
+        "kernel",
+        "ramdisk",
+        "bootconfig",
+        "cmdline",
+        "host-keys",
+    ] {
         let _ = fs::remove_file(dir.join(f));
     }
     fs::remove_dir(dir)

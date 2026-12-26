@@ -1,5 +1,5 @@
 //! Linux backend: crosvm with KVM and gfxstream.
-use crate::{Backend, Vm, VmSpec};
+use crate::{Backend, Vm, VmSpec, secure};
 use rustix::fs::{CWD, FileType, Mode, OFlags};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -91,7 +91,20 @@ impl Backend for Crosvm {
         }
         answer_sensors(&sensors)?;
         let net = spec.network.then(|| start_passt(spec)).transpose()?;
-        let mut cmd = command(spec, &control, net.as_ref().map(|(_, p)| p.as_path()));
+        let mut helpers = Helpers(Vec::new());
+        let net = net.map(|(child, socket)| {
+            helpers.0.push(child);
+            socket
+        });
+        if spec.host_keys {
+            helpers.0.push(secure::start(
+                &spec.tools,
+                &spec.dir,
+                &spec.run_dir,
+                &spec.name,
+            )?);
+        }
+        let mut cmd = command(spec, &control, net.as_deref());
         let log = File::create(spec.dir.join("vmm.log"))?;
         cmd.stdin(Stdio::null())
             .stdout(log.try_clone()?)
@@ -105,7 +118,7 @@ impl Backend for Crosvm {
         })?;
         Ok(Box::new(Running {
             child,
-            passt: net.map(|(c, _)| c),
+            helpers,
             control,
             tools: spec.tools.clone(),
         }))
@@ -147,7 +160,12 @@ pub fn remove_socket(path: &Path) -> io::Result<()> {
     }
 }
 
-fn ensure_fifo(path: &Path) -> io::Result<()> {
+/// Opens a FIFO for reading and writing, so neither side ever waits for the other to appear.
+pub(crate) fn open_fifo(p: &Path) -> io::Result<File> {
+    Ok(rustix::fs::open(p, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())?.into())
+}
+
+pub(crate) fn ensure_fifo(path: &Path) -> io::Result<()> {
     if path.exists() {
         return Ok(());
     }
@@ -193,8 +211,11 @@ fn command(spec: &VmSpec, control: &Path, net: Option<&Path>) -> Command {
     ));
     c.arg("--gpu").arg(format!(
         "backend=gfxstream,gles=false,vulkan=true,context-types=gfxstream-vulkan:gfxstream-composer,\
-         displays=[[mode=windowed[{},{}],dpi=[{d},{d}],refresh-rate={}]]",
-        spec.width, spec.height, spec.fps, d = spec.dpi
+         displays=[[mode=windowed[{},{}],dpi=[{d},{d}],refresh-rate={}]]{}",
+        spec.width, spec.height, spec.fps,
+        // For developers: extra crosvm GPU options, starting with a comma.
+        std::env::var("HALCYON_GPU_OPTIONS").unwrap_or_default(),
+        d = spec.dpi
     ));
     if let Some(s) = &spec.display_socket {
         c.arg("--wayland-sock").arg(s);
@@ -224,6 +245,11 @@ fn command(spec: &VmSpec, control: &Path, net: Option<&Path>) -> Command {
                 "type=file,path={},input={}",
                 p(&spec.dir.join(format!("hvc{hvc}.out"))),
                 p(&spec.dir.join(format!("hvc{hvc}.in")))
+            ),
+            _ if spec.host_keys && secure::CONSOLES.iter().any(|(n, _)| *n == hvc) => format!(
+                "type=file,path={},input={}",
+                p(&secure::pipe(&spec.dir, hvc, "out")),
+                p(&secure::pipe(&spec.dir, hvc, "in"))
             ),
             _ => "type=sink".into(),
         };
@@ -282,11 +308,7 @@ fn start_passt(spec: &VmSpec) -> io::Result<(Child, PathBuf)> {
 /// Call this before starting the VM: crosvm waits until every pipe has a reader.
 fn answer_sensors(pipes: &[[PathBuf; 2]; 2]) -> io::Result<()> {
     for [to_guest, from_guest] in pipes {
-        let open = |p: &Path| -> io::Result<File> {
-            // Read-write opens a FIFO without waiting for the other side.
-            Ok(rustix::fs::open(p, OFlags::RDWR | OFlags::CLOEXEC, Mode::empty())?.into())
-        };
-        let (mut to_guest, mut from_guest) = (open(to_guest)?, open(from_guest)?);
+        let (mut to_guest, mut from_guest) = (open_fifo(to_guest)?, open_fifo(from_guest)?);
         std::thread::Builder::new()
             .name("sensors".into())
             .spawn(move || {
@@ -309,9 +331,27 @@ fn answer_sensors(pipes: &[[PathBuf; 2]; 2]) -> io::Result<()> {
     Ok(())
 }
 
+/// Programs that serve one VM and end with it.
+struct Helpers(Vec<Child>);
+
+impl Helpers {
+    fn stop(&mut self) {
+        for mut c in self.0.drain(..) {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for Helpers {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 struct Running {
     child: Child,
-    passt: Option<Child>,
+    helpers: Helpers,
     control: PathBuf,
     tools: PathBuf,
 }
@@ -356,10 +396,7 @@ impl Vm for Running {
             }
             self.child.wait()?;
         }
-        if let Some(mut p) = self.passt.take() {
-            let _ = p.kill();
-            let _ = p.wait();
-        }
+        self.helpers.stop();
         Ok(())
     }
     fn pause(&self) -> io::Result<()> {
@@ -368,11 +405,49 @@ impl Vm for Running {
     fn resume(&self) -> io::Result<()> {
         self.control(&["resume"])
     }
-    fn set_balloon(&self, mib: u32) -> io::Result<()> {
-        self.control(&["balloon", &(u64::from(mib) << 20).to_string()])
+    fn control(&self) -> Box<dyn crate::Control> {
+        Box::new(Remote {
+            tools: self.tools.clone(),
+            socket: self.control.clone(),
+            pid: self.child.id(),
+        })
     }
     fn pid(&self) -> u32 {
         self.child.id()
+    }
+}
+
+struct Remote {
+    tools: PathBuf,
+    socket: PathBuf,
+    pid: u32,
+}
+
+impl crate::Control for Remote {
+    fn balloon(&self, mib: u32) -> io::Result<()> {
+        let bytes = (u64::from(mib) << 20).to_string();
+        control(&self.tools, &self.socket, &["balloon", &bytes])
+    }
+
+    fn limit_cpus(&self, count: Option<usize>) -> io::Result<()> {
+        use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
+        // Our own processors are the ones the machine started with.
+        let all = sched_getaffinity(None)?;
+        let mut set = CpuSet::new();
+        // The last ones, so programs that prefer the first processors are disturbed less.
+        (0..CpuSet::MAX_CPU)
+            .rev()
+            .filter(|n| all.is_set(*n))
+            .take(count.unwrap_or(usize::MAX).max(1))
+            .for_each(|n| set.set(n));
+        for t in std::fs::read_dir(format!("/proc/{}/task", self.pid))? {
+            let id = t?.file_name().to_str().and_then(|s| s.parse().ok());
+            if let Some(id) = id.and_then(rustix::process::Pid::from_raw) {
+                // Threads may end while we look at them.
+                let _ = sched_setaffinity(Some(id), &set);
+            }
+        }
+        Ok(())
     }
 }
 

@@ -8,6 +8,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Folder with host-side Android keys, see `halcyon_vm::secure`.
+const KEYS: &str = "secure";
 const FIRST_CID: u32 = 1000;
 const ADB_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -173,6 +175,7 @@ impl Manager {
         fs::create_dir(&dst)
             .map_err(|_| fail(format!("an instance named {to:?} already exists")))?;
         let made = copy_sparse(&src.join("data.img"), &dst.join("data.img"))
+            .and_then(|()| copy_keys(&src.join(KEYS), &dst.join(KEYS)))
             .and_then(|()| config.save(&dst.join("instance.conf")));
         if made.is_err() {
             let _ = remove_instance_files(&dst);
@@ -207,6 +210,7 @@ impl Manager {
             cmdline: base.cmdline()?,
             system_disk: base.disk(),
             data_disk: dir.join("data.img"),
+            host_keys: base.needs_host_keys(),
             cid: config.cid,
             cpus: config.cpus,
             memory_mib: config.memory_mib,
@@ -273,10 +277,19 @@ impl Manager {
         }
         #[cfg(target_os = "linux")]
         halcyon_vm::crosvm::control(
-            &self.root.join("tools").join(self.config(name)?.image),
+            &crate::catalog::tools_dir(self),
             &self.run_dir.join(format!("{name}-ctl.sock")),
             &["stop"],
         )?;
+        let end = Instant::now() + Duration::from_secs(5);
+        while self.is_running(name) {
+            if Instant::now() > end {
+                return Err(fail(format!(
+                    "{name:?} does not react; end its crosvm process"
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         Ok(())
     }
 }
@@ -319,7 +332,8 @@ pub fn prepare_guest(config: &Config) -> io::Result<()> {
         enable_network(config.cid)?;
     }
     let mut script = String::from(
-        "locksettings set-disabled true; wm dismiss-keyguard; svc power stayon true; \
+        "[ -d /sys/module/virtio_balloon ] || su 0 insmod /system_dlkm/lib/modules/virtio_balloon.ko; \
+         locksettings set-disabled true; wm dismiss-keyguard; svc power stayon true; \
          settings put system screen_off_timeout 2147483647; ",
     );
     if let Some(zone) = time_zone() {
@@ -386,6 +400,21 @@ pub fn enable_network(cid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Copies the key storage, without which a copied data disk cannot be decrypted.
+fn copy_keys(from: &Path, to: &Path) -> io::Result<()> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir(to)?;
+    for e in fs::read_dir(from)? {
+        let e = e?;
+        if e.file_type()?.is_file() {
+            fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Removes the files Halcyon itself puts into an instance folder, then the folder if nothing else is in it.
 fn remove_instance_files(dir: &Path) -> io::Result<()> {
     let mut others = 0;
@@ -394,7 +423,7 @@ fn remove_instance_files(dir: &Path) -> io::Result<()> {
         let (name, is_dir) = (e.file_name(), e.file_type()?.is_dir());
         let name = name.to_string_lossy();
         match (&*name, is_dir) {
-            ("audio", true) => fs::remove_dir_all(e.path())?,
+            ("audio" | KEYS, true) => fs::remove_dir_all(e.path())?,
             ("data.img" | "instance.conf" | "initrd" | "lock", false) => fs::remove_file(e.path())?,
             (n, false) if n.ends_with(".log") || n.starts_with("hvc") => fs::remove_file(e.path())?,
             _ => others += 1,

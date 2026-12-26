@@ -1,7 +1,7 @@
 //! Turns extracted Android images into the files the VM boots from.
 use crate::{bad, bootconfig, bootimg, gpt, sparse, u32_at};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Files shared read-only by every instance of one Android version.
@@ -20,6 +20,10 @@ impl Base {
     pub fn disk(&self) -> PathBuf {
         self.dir.join("system.img")
     }
+    /// Whether this Android version expects its key storage service on the host.
+    pub fn needs_host_keys(&self) -> bool {
+        self.dir.join("host-keys").is_file()
+    }
     pub fn cmdline(&self) -> io::Result<String> {
         fs::read_to_string(self.dir.join("cmdline"))
     }
@@ -27,17 +31,9 @@ impl Base {
     /// Writes this instance's initrd: shared ramdisk plus vendor and instance boot settings.
     pub fn write_initrd(&self, out: &Path, extra: &[(String, String)]) -> io::Result<()> {
         let mut initrd = fs::read(self.ramdisk())?;
-        let mut conf = fs::read(self.dir.join("bootconfig"))?;
-        if !conf.is_empty() && !conf.ends_with(b"\n") {
-            conf.push(b'\n');
-        }
-        for (k, v) in extra {
-            if v.contains(['"', '\n']) || k.contains(['=', '\n']) {
-                return Err(bad(format!("invalid boot setting {k}")));
-            }
-            writeln!(conf, "{k}=\"{v}\"")?;
-        }
-        let t = bootconfig::trailer(&conf, initrd.len());
+        let vendor = fs::read_to_string(self.dir.join("bootconfig"))?;
+        let conf = bootconfig::merge(&vendor, extra).map_err(bad)?;
+        let t = bootconfig::trailer(conf.as_bytes(), initrd.len());
         initrd.extend(t);
         fs::write(out, initrd)
     }
@@ -90,6 +86,10 @@ pub fn prepare_base(images: &Path, out: &Path) -> io::Result<Base> {
     let mut sources = Vec::new();
     for (name, file) in FLASHED {
         let path = images.join(file);
+        // Older Android versions have fewer verification partitions.
+        if file.starts_with("vbmeta_") && !path.is_file() {
+            continue;
+        }
         let (size, is_sparse) = expanded_size(&path)?;
         parts.push(gpt::Partition {
             name: name.into(),
@@ -97,6 +97,14 @@ pub fn prepare_base(images: &Path, out: &Path) -> io::Result<Base> {
         });
         sources.push((path, is_sparse));
     }
+    // Newer versions bring a key storage service of their own.
+    if !contains(
+        &images.join("super.img"),
+        b"com.android.hardware.keymint.rust_nonsecure",
+    )? {
+        fs::write(out.join("host-keys"), "")?;
+    }
+
     // Build under a temporary name so an interrupted run never looks complete.
     let tmp = out.join("system.img.partial");
     let mut disk = File::create(&tmp)?;
@@ -114,6 +122,31 @@ pub fn prepare_base(images: &Path, out: &Path) -> io::Result<Base> {
     disk.sync_all()?;
     fs::rename(tmp, base.disk())?;
     Ok(base)
+}
+
+/// Whether a file contains `text`, also across read boundaries.
+fn contains(path: &Path, text: &[u8]) -> io::Result<bool> {
+    let mut f = File::open(path)?;
+    let mut buf = vec![0u8; 4 << 20];
+    let mut kept = 0;
+    loop {
+        let n = f.read(&mut buf[kept..])?;
+        if n == 0 {
+            return Ok(false);
+        }
+        let end = kept + n;
+        let first = text[0];
+        let mut at = 0;
+        while let Some(i) = buf[at..end].iter().position(|b| *b == first) {
+            at += i;
+            if buf[at..end].starts_with(text) {
+                return Ok(true);
+            }
+            at += 1;
+        }
+        kept = (text.len() - 1).min(end);
+        buf.copy_within(end - kept..end, 0);
+    }
 }
 
 /// Creates an instance's writable disk. Space is only used once the guest writes to it.

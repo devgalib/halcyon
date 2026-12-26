@@ -17,6 +17,8 @@ pub struct Config {
     pub network: bool,
     pub audio: bool,
     pub clipboard: bool,
+    /// Saves processor time and memory while the window is in the background.
+    pub eco: bool,
     pub debug_log: bool,
     /// Unique per instance; also its vsock address.
     pub cid: u32,
@@ -36,6 +38,7 @@ impl Default for Config {
             network: true,
             audio: true,
             clipboard: true,
+            eco: true,
             debug_log: false,
             cid: 0,
         }
@@ -57,6 +60,7 @@ impl Config {
             ("network", self.network.to_string()),
             ("audio", self.audio.to_string()),
             ("clipboard", self.clipboard.to_string()),
+            ("eco", self.eco.to_string()),
             ("debug_log", self.debug_log.to_string()),
             ("cid", self.cid.to_string()),
         ] {
@@ -92,6 +96,7 @@ impl Config {
             "network" => self.network = flag()?,
             "audio" => self.audio = flag()?,
             "clipboard" => self.clipboard = flag()?,
+            "eco" => self.eco = flag()?,
             "debug_log" => self.debug_log = flag()?,
             "cid" => self.cid = number(3, u32::MAX - 1)?,
             _ => return Err(format!("unknown setting {key:?}")),

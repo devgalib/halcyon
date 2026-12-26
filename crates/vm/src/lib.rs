@@ -1,6 +1,8 @@
 //! Virtual machine backends behind one interface, so the core and UI never depend on a VM monitor.
 #[cfg(target_os = "linux")]
 pub mod crosvm;
+#[cfg(target_os = "linux")]
+pub mod secure;
 
 use std::io;
 use std::path::PathBuf;
@@ -20,6 +22,8 @@ pub struct VmSpec {
     pub cmdline: String,
     pub system_disk: PathBuf,
     pub data_disk: PathBuf,
+    /// Whether this Android version needs its key storage on the host.
+    pub host_keys: bool,
     /// Guest address for adb over vsock.
     pub cid: u32,
     pub cpus: u32,
@@ -45,6 +49,14 @@ impl VmSpec {
     }
 }
 
+/// Resource control of a running machine, usable from another thread.
+pub trait Control: Send {
+    /// Asks the guest to lend this many MiB to the host; 0 gives everything back to the guest.
+    fn balloon(&self, mib: u32) -> io::Result<()>;
+    /// Lets the machine use only this many host processors; `None` lifts the limit.
+    fn limit_cpus(&self, count: Option<usize>) -> io::Result<()>;
+}
+
 /// A running virtual machine. Dropping it stops the machine at once.
 pub trait Vm: Send {
     fn is_running(&mut self) -> bool;
@@ -52,8 +64,7 @@ pub trait Vm: Send {
     fn kill(&mut self) -> io::Result<()>;
     fn pause(&self) -> io::Result<()>;
     fn resume(&self) -> io::Result<()>;
-    /// Asks the guest to give back this much memory to the host.
-    fn set_balloon(&self, mib: u32) -> io::Result<()>;
+    fn control(&self) -> Box<dyn Control>;
     fn pid(&self) -> u32;
 }
 

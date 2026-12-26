@@ -1011,6 +1011,7 @@ fn settings(u: &mut Ui, x: f32, mut y: f32, w: f32, c: &mut Config) -> f32 {
         ("Internet", &mut c.network),
         ("Sound", &mut c.audio),
         ("Shared clipboard", &mut c.clipboard),
+        ("Eco in background", &mut c.eco),
     ] {
         u.label(x, y + 6.0 * s, label, ui::BODY, ui::DIM);
         if u.toggle(Rect::new(x, y, w, 32.0 * s), *v) {
@@ -1028,8 +1029,8 @@ impl ApplicationHandler<Event> for App {
         }
         let attrs = Window::default_attributes()
             .with_title("Halcyon")
-            .with_inner_size(LogicalSize::new(1040.0, 640.0))
-            .with_min_inner_size(LogicalSize::new(860.0, 610.0));
+            .with_inner_size(LogicalSize::new(1040.0, 660.0))
+            .with_min_inner_size(LogicalSize::new(860.0, 640.0));
         let made = el
             .create_window(attrs)
             .map_err(|e| e.to_string())
