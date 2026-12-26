@@ -135,6 +135,10 @@ impl Profile {
 
 const MAX_BINDINGS: usize = 128;
 /// Slot 0 is the mouse pointer and slot 1 is mouse look, so mapped fingers never collide with them.
+/// How far the look finger moves from its centre, as a fraction of the screen.
+const LOOK_REACH: f32 = 0.25;
+/// Most drags for one mouse movement.
+const LOOK_DRAGS: usize = 8;
 const LOOK_SLOT: usize = 1;
 const FIRST_SLOT: usize = 2;
 const SWIPE_STEPS: u8 = 8;
@@ -277,19 +281,30 @@ impl Mapper {
         let Some(l) = self.profile.look else {
             return Ok(());
         };
-        let (x, y) = self.look_at.unwrap_or((l.x, l.y));
-        if self.look_at.is_none() {
-            touch.set(LOOK_SLOT, x, y)?;
-        }
-        let (nx, ny) = (x + dx * l.sensitivity, y + dy * l.sensitivity);
-        if (nx - l.x).abs() > 0.25 || (ny - l.y).abs() > 0.25 {
-            // Out of room: lift and continue from the centre.
+        let (mut dx, mut dy) = (dx * l.sensitivity, dy * l.sensitivity);
+        // A fast movement can need more room than there is: drag to the edge of the area, lift,
+        // and drag the rest from the centre.
+        for _ in 0..LOOK_DRAGS {
+            let (x, y) = match self.look_at {
+                Some(p) => p,
+                None => {
+                    touch.set(LOOK_SLOT, l.x, l.y)?;
+                    (l.x, l.y)
+                }
+            };
+            let part = room(x, dx, l.x).min(room(y, dy, l.y));
+            let to = (x + dx * part, y + dy * part);
+            touch.set(LOOK_SLOT, to.0, to.1)?;
+            self.look_at = Some(to);
+            if part >= 1.0 {
+                break;
+            }
             touch.lift(LOOK_SLOT)?;
             self.look_at = None;
-            return Ok(());
+            dx *= 1.0 - part;
+            dy *= 1.0 - part;
         }
-        self.look_at = Some((nx, ny));
-        touch.set(LOOK_SLOT, nx, ny)
+        Ok(())
     }
 
     /// Advances running swipes; call about every 8 ms while `busy` is true.
@@ -328,6 +343,20 @@ impl Mapper {
         self.swipes.fill(None);
         self.look_at = None;
         touch.release_all()
+    }
+}
+
+/// Which share of the movement `d` from `at` fits into the look area around `centre`.
+fn room(at: f32, d: f32, centre: f32) -> f32 {
+    let edge = if d > 0.0 {
+        (centre + LOOK_REACH).min(1.0)
+    } else {
+        (centre - LOOK_REACH).max(0.0)
+    };
+    if d == 0.0 {
+        1.0
+    } else {
+        ((edge - at) / d).clamp(0.0, 1.0)
     }
 }
 
@@ -384,6 +413,31 @@ mod tests {
         m.key("D", false, &mut t).unwrap();
         let down: Vec<_> = fingers(&out).into_iter().flatten().collect();
         assert_eq!(down, [(200, 600), (900, 800)]);
+    }
+
+    #[test]
+    fn look_keeps_all_of_a_fast_movement() {
+        let mut out = Vec::new();
+        let mut t = Touch::new(&mut out, 1001, 1001);
+        let mut m = Mapper::new(Profile::parse(TEXT).unwrap());
+        // 0.1 fits; 0.4 more (both times the sensitivity of 1.5) needs several drags.
+        m.look(0.1, 0.0, &mut t).unwrap();
+        m.look(0.4, 0.0, &mut t).unwrap();
+        m.look(0.0, 0.0, &mut t).unwrap();
+        let (mut last, mut moved) = (None, 0);
+        for e in out.as_chunks::<8>().0 {
+            let v = i32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+            match u16::from_le_bytes([e[2], e[3]]) {
+                57 if v < 0 => last = None,
+                53 => {
+                    moved += last.map_or(0, |l| v - l);
+                    last = Some(v);
+                }
+                _ => {}
+            }
+        }
+        assert!((745..=755).contains(&moved), "{moved}");
+        assert!(last.is_some());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real X11 input for UI tests on the private desktop.
-usage: DISPLAY=:77 xinput.py move X Y | click X Y | drag X1 Y1 X2 Y2 | wheel X Y N | key NAME.. | down NAME | up NAME | list | focus TITLE | close TITLE"""
+usage: DISPLAY=:77 xinput.py move X Y | rel DX DY | click X Y | drag X1 Y1 X2 Y2 | wheel X Y N | key NAME.. | down NAME | up NAME | list | focus TITLE | close TITLE"""
 import ctypes as C, os, sys, time
 if os.environ.get("DISPLAY") != ":77":
     sys.exit("refusing to send input outside the private test desktop :77")
@@ -37,6 +37,8 @@ elif c == "drag":
     x1, y1, x2, y2 = map(int, a[1:5]); move(x1, y1); button(1, 1)
     for i in range(1, 21): move(x1 + (x2 - x1) * i / 20, y1 + (y2 - y1) * i / 20); time.sleep(.01)
     button(1, 0)
+elif c == "rel":
+    T.XTestFakeRelativeMotionEvent(d, int(a[1]), int(a[2]), 0)
 elif c == "wheel":
     move(*a[1:3]); n = int(a[3]); b = 4 if n > 0 else 5
     for _ in range(abs(n)): button(b, 1); button(b, 0); time.sleep(.03)
