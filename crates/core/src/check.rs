@@ -32,7 +32,6 @@ fn device(name: &'static str, path: &str, missing: &str) -> Check {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn has_program(name: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
@@ -84,17 +83,48 @@ pub fn run(m: &Manager) -> Vec<Check> {
                 "Install `ffmpeg` to record the screen.",
             )
         });
-        let ram = memory_mib();
-        v.push(check(
-            "Memory",
-            if ram.0 >= 7000 { Some(true) } else { None },
-            format!(
-                "{:.1} GB, {:.1} GB available",
-                ram.0 as f64 / 1024.0,
-                ram.1 as f64 / 1024.0
-            ),
-        ));
     }
+    #[cfg(windows)]
+    {
+        v.push(if halcyon_vm::windows::has_hypervisor() {
+            check("Virtualization", Some(true), "Ready")
+        } else {
+            check(
+                "Virtualization",
+                Some(false),
+                "In Windows features, turn on \"Windows Hypervisor Platform\". Also turn on virtualization in the BIOS.",
+            )
+        });
+        let qemu = halcyon_vm::qemu::program();
+        v.push(if qemu.is_file() || has_program("qemu-system-x86_64.exe") {
+            check("QEMU", Some(true), "Ready")
+        } else {
+            check(
+                "QEMU",
+                Some(false),
+                "Install QEMU for Windows from qemu.org into its usual folder.",
+            )
+        });
+        v.push(if has_program("ffmpeg.exe") {
+            check("Screen recording", Some(true), "Ready")
+        } else {
+            check(
+                "Screen recording",
+                None,
+                "Install `ffmpeg` to record the screen.",
+            )
+        });
+    }
+    let ram = memory_mib();
+    v.push(check(
+        "Memory",
+        if ram.0 >= 7000 { Some(true) } else { None },
+        format!(
+            "{:.1} GB, {:.1} GB available",
+            ram.0 as f64 / 1024.0,
+            ram.1 as f64 / 1024.0
+        ),
+    ));
     if let Ok(free) = free_space(m.root()) {
         let gb = free as f64 / 1e9;
         v.push(check(
@@ -123,4 +153,10 @@ pub fn memory_mib() -> (u64, u64) {
             / 1024
     };
     (get("MemTotal:"), get("MemAvailable:"))
+}
+
+/// Total and available memory of this PC in MiB.
+#[cfg(windows)]
+pub fn memory_mib() -> (u64, u64) {
+    halcyon_vm::windows::memory_mib()
 }

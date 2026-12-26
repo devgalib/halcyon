@@ -114,7 +114,7 @@ pub fn prepare_base(images: &Path, out: &Path) -> io::Result<Base> {
     // Build under a temporary name so an interrupted run never looks complete.
     let tmp = out.join("system.img.partial");
     let mut disk = File::create(&tmp)?;
-    disk.set_len(gpt::layout(&parts).disk_size)?;
+    crate::holes::set_len(&disk, gpt::layout(&parts).disk_size)?;
     let l = gpt::write(&mut disk, &parts, 0x4841_4C43_594F_4E00)?;
     for ((path, is_sparse), off) in sources.iter().zip(&l.offsets) {
         let mut src = io::BufReader::with_capacity(1 << 20, File::open(path)?);
@@ -168,7 +168,7 @@ pub fn create_data_disk(path: &Path, data_size: u64, seed: u64) -> io::Result<()
         size,
     });
     let mut disk = File::create_new(path)?;
-    disk.set_len(gpt::layout(&parts).disk_size)?;
+    crate::holes::set_len(&disk, gpt::layout(&parts).disk_size)?;
     gpt::write(&mut disk, &parts, seed)?;
     Ok(())
 }

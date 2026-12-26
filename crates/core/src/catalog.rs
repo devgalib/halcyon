@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 pub struct Download {
@@ -106,7 +106,14 @@ const TOOL_LIBRARIES: [&str; 36] = [
 const WORK_SPACE: u64 = 5 << 30;
 
 pub fn version(id: &str) -> Option<&'static Version> {
-    VERSIONS.iter().find(|v| v.id == id)
+    available().find(|v| v.id == id)
+}
+
+/// The versions this PC can run. Android 14 needs a key storage service that only exists for Linux.
+pub fn available() -> impl Iterator<Item = &'static Version> {
+    VERSIONS
+        .iter()
+        .filter(|v| cfg!(target_os = "linux") || v.id != "android-14")
 }
 
 pub fn tools_installed(m: &Manager) -> bool {
@@ -174,8 +181,8 @@ pub fn free_space(dir: &Path) -> io::Result<u64> {
 }
 
 #[cfg(not(unix))]
-pub fn free_space(_: &Path) -> io::Result<u64> {
-    Ok(u64::MAX)
+pub fn free_space(dir: &Path) -> io::Result<u64> {
+    halcyon_vm::windows::free_space(dir)
 }
 
 /// Downloads with `curl`, which Linux and Windows 10 and later provide. Resumes a partial file.
@@ -193,7 +200,7 @@ fn download(d: &Download, dir: &Path, progress: &mut Progress) -> io::Result<Pat
         return Ok(done);
     }
     let part = dir.join(format!("{}.part", d.file));
-    let mut child = Command::new("curl")
+    let mut child = halcyon_vm::helper("curl")
         .args([
             "--fail",
             "--location",

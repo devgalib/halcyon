@@ -12,6 +12,7 @@ const WRTE: u32 = u32::from_le_bytes(*b"WRTE");
 const CLSE: u32 = u32::from_le_bytes(*b"CLSE");
 const VERSION: u32 = 0x0100_0001;
 const MAX_DATA: u32 = 256 * 1024;
+#[cfg(target_os = "linux")]
 const ADB_PORT: u32 = 5555;
 const LOCAL_ID: u32 = 1;
 

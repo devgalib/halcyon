@@ -17,10 +17,12 @@ use halcyon_input::mapping::{Action, Binding, Look, Mapper, Profile};
 use halcyon_vm::Display;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
+use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -544,7 +546,7 @@ impl Viewer {
     fn start_recording(&self) -> io::Result<Recording> {
         let path = self.output_dir("recordings")?.join(self.stamp("webm"));
         let c = &self.instance.config;
-        let mut child = Command::new("ffmpeg")
+        let mut child = halcyon_vm::helper("ffmpeg")
             .args(["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr0"])
             .args([
                 "-s",

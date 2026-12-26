@@ -386,7 +386,7 @@ pub fn kill(instance: &Path) -> io::Result<()> {
         .map_err(|_| io::Error::other("damaged process file"))?;
     #[cfg(windows)]
     let mut kill = {
-        let mut c = Command::new("taskkill");
+        let mut c = crate::helper("taskkill");
         c.args(["/F", "/FI", "IMAGENAME eq qemu-system-x86_64.exe", "/PID"]);
         c
     };
@@ -410,7 +410,7 @@ fn escaped(p: &Path) -> String {
 }
 
 fn command(spec: &VmSpec, control: u16, sensors: [u16; 2]) -> Command {
-    let mut c = Command::new(program());
+    let mut c = crate::helper(program());
     let (accel, cpu) = if cfg!(windows) {
         ("whpx", "max")
     } else {
@@ -481,11 +481,6 @@ fn command(spec: &VmSpec, control: u16, sensors: [u16; 2]) -> Command {
         c.arg("-chardev")
             .arg(format!("{kind},id=c{n}{comma}{rest}"));
         c.arg("-device").arg(format!("virtconsole,chardev=c{n}"));
-    }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::os::windows::process::CommandExt::creation_flags(&mut c, CREATE_NO_WINDOW);
     }
     c
 }

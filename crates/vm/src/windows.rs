@@ -3,8 +3,12 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Child;
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::LibraryLoader::*;
 use windows_sys::Win32::System::ProcessStatus::*;
+use windows_sys::Win32::System::SystemInformation::*;
+pub use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::System::Threading::*;
 
 fn check(ok: i32) -> io::Result<()> {
@@ -93,5 +97,73 @@ pub fn usage(pid: u32) -> io::Result<(u64, u64)> {
         let size = size_of_val(&m) as u32;
         check(K32GetProcessMemoryInfo(p.as_raw_handle(), &mut m, size))?;
         Ok((ticks(kernel) + ticks(user), m.WorkingSetSize as u64 >> 20))
+    }
+}
+
+/// Total and available memory of this PC in MiB.
+pub fn memory_mib() -> (u64, u64) {
+    // SAFETY: the structure is plain data with its size filled in, as the function requires.
+    unsafe {
+        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+        m.dwLength = size_of_val(&m) as u32;
+        GlobalMemoryStatusEx(&mut m);
+        (m.ullTotalPhys >> 20, m.ullAvailPhys >> 20)
+    }
+}
+
+/// Bytes the user can still write to the drive of this folder.
+pub fn free_space(dir: &std::path::Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: the path ends with a zero and `free` outlives the call.
+    unsafe {
+        check(GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ))?;
+    }
+    Ok(free)
+}
+
+/// Whether the Windows Hypervisor Platform is switched on.
+pub fn has_hypervisor() -> bool {
+    // SAFETY: loads a system library by its full name and calls it with a buffer of the stated size.
+    unsafe {
+        let name: Vec<u16> = "WinHvPlatform.dll\0".encode_utf16().collect();
+        let lib = LoadLibraryExW(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if lib.is_null() {
+            return false;
+        }
+        let Some(f) = GetProcAddress(lib, c"WHvGetCapability".as_ptr().cast()) else {
+            return false;
+        };
+        type GetCapability = unsafe extern "system" fn(u32, *mut u32, u32, *mut u32) -> i32;
+        let f: GetCapability = std::mem::transmute(f);
+        let mut present = 0;
+        // Capability 0 tells whether the hypervisor runs.
+        f(0, &mut present, 4, std::ptr::null_mut()) >= 0 && present != 0
+    }
+}
+
+/// Local time minus UTC, in minutes, daylight saving included.
+pub fn utc_offset() -> i32 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // SAFETY: the structure is plain data that the function fills in.
+    unsafe {
+        let mut z: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        const DAYLIGHT: u32 = 2;
+        let extra = if GetTimeZoneInformation(&mut z) == DAYLIGHT {
+            z.DaylightBias
+        } else {
+            z.StandardBias
+        };
+        -(z.Bias + extra)
     }
 }

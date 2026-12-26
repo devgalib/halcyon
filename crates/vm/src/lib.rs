@@ -247,3 +247,12 @@ fn common_settings(spec: &VmSpec, system_slot: &str, data_slot: &str) -> Vec<(St
     ]
     .into()
 }
+
+/// A helper program. On Windows it gets no console window of its own.
+pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, windows::CREATE_NO_WINDOW);
+    c
+}

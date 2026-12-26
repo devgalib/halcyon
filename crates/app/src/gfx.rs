@@ -337,7 +337,7 @@ impl Gfx {
             atlas_bind,
             guest: None,
             list: Vec::with_capacity(MAX_QUADS),
-            fonts: FontSystem::new(),
+            fonts: fonts(),
             swash: SwashCache::new(),
             glyphs: HashMap::new(),
             lines: HashMap::new(),
@@ -773,6 +773,20 @@ pub fn write_png(
     e.write_header()
         .and_then(|mut w| w.write_image_data(&rgb))
         .map_err(io::Error::other)
+}
+
+/// This PC's fonts, or our own when it has none.
+fn fonts() -> FontSystem {
+    let mut fonts = FontSystem::new();
+    let db = fonts.db_mut();
+    if cfg!(windows) {
+        db.set_sans_serif_family("Segoe UI");
+    }
+    if db.is_empty() {
+        db.load_font_data(include_bytes!("../assets/NotoSans-Regular.ttf").to_vec());
+        db.set_sans_serif_family("Noto Sans");
+    }
+    fonts
 }
 
 #[cfg(test)]

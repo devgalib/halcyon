@@ -40,7 +40,7 @@ mod tests {
     fn is_aligned_and_complete() {
         let mut v = vec![1; 5];
         super::append(&mut v, "a/b.prop", b"x=1\n!");
-        assert_eq!(&v[..18], b"\x01\x01\x01\x01\x01\0\0\0\0\0\0\0070701");
+        assert_eq!(&v[..18], [&[1; 5][..], &[0; 7], b"070701"].concat());
         assert_eq!(v.len() % 4, 0);
         let text = String::from_utf8_lossy(&v);
         assert!(

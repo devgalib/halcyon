@@ -3,6 +3,7 @@ pub mod bootconfig;
 pub mod bootimg;
 pub mod cpio;
 pub mod gpt;
+pub mod holes;
 pub mod prepare;
 pub mod sparse;
 

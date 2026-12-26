@@ -4,7 +4,7 @@ use halcyon_core::config::Config;
 use halcyon_core::manager::Manager;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
@@ -175,7 +175,7 @@ fn start(m: &Manager, name: &str) -> io::Result<()> {
     }
     let log_path = m.dir(name).join("halcyon.log");
     let log = std::fs::File::create(&log_path)?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = halcyon_vm::helper(std::env::current_exe()?);
     cmd.args(["run", name])
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)

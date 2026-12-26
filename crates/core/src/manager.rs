@@ -371,11 +371,8 @@ fn lean_script(on: bool) -> String {
     )
 }
 
-/// Settings applied after each start: network, no lock screen, screen always on, host time zone.
+/// Settings applied after each start: no lock screen, screen always on, host time zone.
 pub fn prepare_guest(config: &Config) -> io::Result<()> {
-    if config.network {
-        enable_network(config.cid)?;
-    }
     let mut script = String::from(
         "[ -d /sys/module/virtio_balloon ] || su 0 insmod /system_dlkm/lib/modules/virtio_balloon.ko; \
          locksettings set-disabled true; wm dismiss-keyguard; svc power stayon true; \
@@ -427,26 +424,35 @@ fn parse_screen(line: &str) -> (String, u8) {
     (app.to_owned(), turns)
 }
 
+#[cfg(windows)]
+fn time_zone() -> Option<String> {
+    iana_time_zone::get_timezone()
+        .ok()
+        .or_else(|| zone_for(halcyon_vm::windows::utc_offset()))
+}
+
+/// A zone with this distance from UTC in minutes, when its name is unknown.
+#[cfg(any(windows, test))]
+fn zone_for(minutes: i32) -> Option<String> {
+    Some(match minutes {
+        -210 => "America/St_Johns".into(),
+        210 => "Asia/Tehran".into(),
+        270 => "Asia/Kabul".into(),
+        330 => "Asia/Kolkata".into(),
+        345 => "Asia/Kathmandu".into(),
+        390 => "Asia/Yangon".into(),
+        570 => "Australia/Darwin".into(),
+        // These names count westwards.
+        m if m % 60 == 0 && (-720..=840).contains(&m) => format!("Etc/GMT{:+}", -m / 60),
+        _ => return None,
+    })
+}
+
+#[cfg(not(windows))]
 fn time_zone() -> Option<String> {
     let link = fs::read_link("/etc/localtime").ok()?;
     let zone = link.to_str()?.split_once("zoneinfo/")?.1.to_owned();
     Some(zone)
-}
-
-/// Android reserves the first network card for its simulated Wi-Fi. Giving it an ordinary
-/// Ethernet name lets Android configure it.
-pub fn enable_network(cid: u32) -> io::Result<()> {
-    let out = Adb::connect(cid, ADB_TIMEOUT)?.shell(
-        "[ -e /sys/class/net/eth0 ] || su 0 sh -c 'ip link set buried_eth0 down && \
-         ip link set buried_eth0 name eth0 && ip link set eth0 up'",
-    )?;
-    if out.code != 0 {
-        return Err(fail(format!(
-            "could not enable networking: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(())
 }
 
 /// Copies the key storage, without which a copied data disk cannot be decrypted.
@@ -491,32 +497,29 @@ fn remove_instance_files(dir: &Path) -> io::Result<()> {
 
 /// Copies a disk without filling its holes; shares blocks when the file system can.
 fn copy_sparse(from: &Path, to: &Path) -> io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::Write;
     let mut src = fs::File::open(from)?;
     let mut dst = fs::File::create_new(to)?;
     let len = src.metadata()?.len();
-    dst.set_len(len)?;
+    halcyon_images::holes::set_len(&dst, len)?;
     #[cfg(target_os = "linux")]
-    if rustix::fs::ioctl_ficlone(&dst, &src).is_ok() {
-        return Ok(());
+    {
+        use rustix::fs::{SeekFrom as S, seek};
+        use std::io::{Read, Seek, SeekFrom};
+        if rustix::fs::ioctl_ficlone(&dst, &src).is_ok() {
+            return Ok(());
+        }
+        let mut at = 0;
+        while let Ok(start) = seek(&src, S::Data(at)) {
+            let end = seek(&src, S::Hole(start))?;
+            src.seek(SeekFrom::Start(start))?;
+            dst.seek(SeekFrom::Start(start))?;
+            io::copy(&mut Read::by_ref(&mut src).take(end - start), &mut dst)?;
+            at = end;
+        }
     }
-    let mut at = 0;
-    while at < len {
-        #[cfg(target_os = "linux")]
-        let (start, end) = {
-            use rustix::fs::{SeekFrom as S, seek};
-            let Ok(start) = seek(&src, S::Data(at)) else {
-                break;
-            };
-            (start, seek(&src, S::Hole(start))?)
-        };
-        #[cfg(not(target_os = "linux"))]
-        let (start, end) = (at, len);
-        src.seek(SeekFrom::Start(start))?;
-        dst.seek(SeekFrom::Start(start))?;
-        io::copy(&mut Read::by_ref(&mut src).take(end - start), &mut dst)?;
-        at = end;
-    }
+    #[cfg(not(target_os = "linux"))]
+    halcyon_images::holes::copy(&mut src, &mut dst)?;
     dst.flush()?;
     dst.sync_all()
 }
@@ -524,6 +527,15 @@ fn copy_sparse(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zones_by_offset() {
+        assert_eq!(zone_for(360).as_deref(), Some("Etc/GMT-6"));
+        assert_eq!(zone_for(-300).as_deref(), Some("Etc/GMT+5"));
+        assert_eq!(zone_for(0).as_deref(), Some("Etc/GMT+0"));
+        assert_eq!(zone_for(330).as_deref(), Some("Asia/Kolkata"));
+        assert_eq!(zone_for(7), None);
+    }
 
     fn manager(tag: &str) -> Manager {
         let root = std::env::temp_dir().join(format!("halcyon-test-{tag}-{}", std::process::id()));

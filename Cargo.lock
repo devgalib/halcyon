@@ -845,8 +845,8 @@ dependencies = [
  "halcyon-vm",
  "png",
  "pollster",
- "rustix 1.1.7",
  "wgpu",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -864,6 +864,7 @@ dependencies = [
  "flate2",
  "halcyon-images",
  "halcyon-vm",
+ "iana-time-zone",
  "rustix 1.1.7",
  "sha2",
  "tar",
@@ -883,6 +884,9 @@ dependencies = [
 [[package]]
 name = "halcyon-images"
 version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "halcyon-input"
@@ -954,6 +958,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
+]
+
+[[package]]
+name = "iana-time-zone"
+version = "0.1.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
+dependencies = [
+ "android_system_properties",
+ "core-foundation-sys",
+ "iana-time-zone-haiku",
+ "js-sys",
+ "log",
+ "wasm-bindgen",
+ "windows-core",
+]
+
+[[package]]
+name = "iana-time-zone-haiku"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

@@ -8,7 +8,7 @@ use halcyon_core::manager::Manager;
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -245,7 +245,7 @@ impl App {
     fn start(&mut self, name: &str) {
         let spawn = || -> io::Result<Child> {
             let log = std::fs::File::create(self.manager.dir(name).join("window.log"))?;
-            Command::new(std::env::current_exe()?)
+            halcyon_vm::helper(std::env::current_exe()?)
                 .args(["view", name])
                 .stdin(Stdio::null())
                 .stdout(log.try_clone()?)
@@ -741,7 +741,7 @@ impl App {
         let mut y = 96.0 * s;
         let tools = catalog::tools_installed(&self.manager);
         let extra = self.images.iter().filter(|i| catalog::version(i).is_none());
-        let known = catalog::VERSIONS.iter().map(|v| {
+        let known = catalog::available().map(|v| {
             let mut size = v.image.size;
             if !tools {
                 size += catalog::TOOLS.size;
@@ -1013,6 +1013,10 @@ fn settings(u: &mut Ui, x: f32, mut y: f32, w: f32, c: &mut Config) -> f32 {
         ("GPU graphics", &mut c.gpu),
         ("Lean Android", &mut c.lean),
     ] {
+        // QEMU always draws in software.
+        if label == "GPU graphics" && halcyon_vm::uses_qemu() {
+            continue;
+        }
         u.label(x, y + 6.0 * s, label, ui::BODY, ui::DIM);
         if u.toggle(Rect::new(x, y, w, 32.0 * s), *v) {
             *v = !*v;
