@@ -5,8 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+flate2 = "1.1.11"
 halcyon-images = { path = "../images" }
 halcyon-vm = { path = "../vm" }
+sha2 = "0.11.3"
+tar = "0.4.47"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 vsock = "0.5"

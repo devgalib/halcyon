@@ -1,4 +1,5 @@
 //! Command line interface.
+use halcyon_core::catalog;
 use halcyon_core::config::Config;
 use halcyon_core::manager::Manager;
 use std::io::{self, Write};
@@ -9,8 +10,12 @@ use std::time::{Duration, Instant};
 const HELP: &str = "\
 Halcyon, an Android emulator
 
+  halcyon                               open the manager window
   halcyon list                          show instances
   halcyon images                        show installed Android versions
+  halcyon install-android <version>     download and install an Android version: android-17, android-14
+  halcyon import-android <name> <zip>   install an Android image zip from this PC
+  halcyon check                         check whether this PC is ready
   halcyon create <name> [key=value ...] create an instance
   halcyon set <name> key=value ...      change settings (applies at next start)
   halcyon show <name>                   show settings
@@ -26,6 +31,12 @@ Halcyon, an Android emulator
   halcyon pull <name> <android path> <file>
   halcyon shell <name> <command ...>
   halcyon screenshot <name> <file.png>";
+
+fn show_progress(step: &str, percent: u32) -> bool {
+    print!("\r{step} {percent}%        ");
+    let _ = io::stdout().flush();
+    true
+}
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -44,12 +55,13 @@ fn apply(config: &mut Config, settings: &[String]) -> io::Result<()> {
 
 pub fn run(args: &[String]) -> io::Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    if matches!(words[..], [] | ["help" | "--help" | "-h"]) {
+    if matches!(words[..], ["help" | "--help" | "-h"]) {
         println!("{HELP}");
         return Ok(());
     }
     let m = Manager::open_default()?;
     match words[..] {
+        [] => crate::manager_ui::run(m).map_err(io::Error::other),
         ["list"] => {
             for n in m.list()? {
                 let c = m.config(&n)?;
@@ -67,6 +79,28 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         ["images"] => {
             m.images().iter().for_each(|i| println!("{i}"));
+            Ok(())
+        }
+        ["install-android", id] => {
+            catalog::install(&m, id, &mut show_progress)?;
+            println!();
+            Ok(())
+        }
+        ["import-android", id, zip] => {
+            catalog::import(&m, id, Path::new(zip), &mut show_progress)?;
+            println!();
+            Ok(())
+        }
+        ["remove-android", id] => catalog::uninstall(&m, id),
+        ["check"] => {
+            for c in halcyon_core::check::run(&m) {
+                let mark = match c.ok {
+                    Some(true) => "ok     ",
+                    Some(false) => "PROBLEM",
+                    None => "limited",
+                };
+                println!("{mark}  {:<22} {}", c.name, c.detail);
+            }
             Ok(())
         }
         ["create", name, ..] => {

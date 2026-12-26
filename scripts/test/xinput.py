@@ -23,8 +23,10 @@ def windows():
         name = C.c_char_p(); X.XFetchName(d, C.c_ulong(ch[i]), C.byref(name))
         if name.value: yield ch[i], name.value.decode(errors="replace")
 def find(title):
-    for w, n in windows():
-        if title in n: return w
+    all = list(windows())
+    for match in (lambda n: n == title, lambda n: title in n):
+        for w, n in all:
+            if match(n): return w
     sys.exit("no window " + title)
 a = sys.argv[1:]; c = a[0]
 if c == "move": move(*a[1:3])

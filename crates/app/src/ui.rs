@@ -85,6 +85,22 @@ impl Ui<'_> {
         self.g.text(x, y, text, f, color);
     }
 
+    /// Shortens a text with an ellipsis so it fits.
+    pub fn fit(&mut self, text: &str, font: Font, width: f32) -> String {
+        let f = self.font(font);
+        if self.g.text_width(text, f) <= width {
+            return text.to_owned();
+        }
+        let mut t = text.to_owned();
+        while t.pop().is_some() {
+            let short = format!("{}\u{2026}", t.trim_end());
+            if self.g.text_width(&short, f) <= width {
+                return short;
+            }
+        }
+        t
+    }
+
     pub fn button(&mut self, r: Rect, text: &str, kind: Kind) -> bool {
         let hot = self.hover(r);
         let held = hot && self.i.down && r.contains(self.i.origin);

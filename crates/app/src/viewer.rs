@@ -268,7 +268,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
         .then(|| Audio::start(instance.spec.dir.join("audio")).ok())
         .flatten();
     watch_boot(config.clone(), proxy.clone());
-    listen_commands(&app_path, proxy.clone()).map_err(text)?;
+    listen(&app_path, proxy.clone(), Event::Command).map_err(text)?;
 
     let clipboard = config
         .clipboard
@@ -393,8 +393,12 @@ fn clipboard_worker(cid: u32, proxy: EventLoopProxy<Event>) -> Sender<Clip> {
     tx
 }
 
-/// Local control socket, used by `halcyon ctl` and automated tests.
-fn listen_commands(path: &Path, proxy: EventLoopProxy<Event>) -> io::Result<()> {
+/// Local control socket, used by `halcyon ctl`, the manager window and automated tests.
+pub fn listen<E: Send + 'static>(
+    path: &Path,
+    proxy: EventLoopProxy<E>,
+    event: fn(String, UnixStream) -> E,
+) -> io::Result<()> {
     let l = UnixListener::bind(path)?;
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
@@ -402,9 +406,7 @@ fn listen_commands(path: &Path, proxy: EventLoopProxy<Event>) -> io::Result<()> 
             let mut line = String::new();
             if let Ok(r) = s.try_clone()
                 && io::BufReader::new(r).read_line(&mut line).is_ok()
-                && proxy
-                    .send_event(Event::Command(line.trim().to_owned(), s))
-                    .is_err()
+                && proxy.send_event(event(line.trim().to_owned(), s)).is_err()
             {
                 return;
             }
@@ -841,6 +843,12 @@ impl Viewer {
                 self.shot = Some(path.into());
                 self.redraw();
             }
+            ["focus"] => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(false);
+                    w.focus_window();
+                }
+            }
             ["press", action] => self.action(action)?,
             ["drop", ..] => self.dropped(PathBuf::from(line[5..].trim())),
             ["stats"] => {
@@ -875,6 +883,12 @@ impl Viewer {
                 };
                 let _ = self.keyboard.key(code, true);
                 let _ = self.keyboard.key(code, false);
+            }
+            "mute" => {
+                if let Some(a) = &self.audio {
+                    let muted = !a.muted.fetch_xor(true, Ordering::Relaxed);
+                    self.say(if muted { "Sound off" } else { "Sound on" });
+                }
             }
             "rotate" => self.rotate(),
             "screenshot" => self.screenshot(),
@@ -926,6 +940,10 @@ impl Viewer {
                 KeyCode::F9 => {
                     self.overlay = !self.overlay;
                     return self.redraw();
+                }
+                KeyCode::F7 => {
+                    let _ = self.action("mute");
+                    return;
                 }
                 KeyCode::F8 => return self.set_captured(!self.captured),
                 _ => {}
@@ -1358,7 +1376,14 @@ fn draw_editor(u: &mut Ui, e: &Editor, screen: Rect, turns: u8, tool: &mut Optio
         bw * 5.0 + 16.0 * s,
         44.0 * s,
     );
-    u.g.fill(panel, 10.0 * s, ui::PANEL);
+    u.g.fill(
+        Rect {
+            h: panel.h + 28.0 * s,
+            ..panel
+        },
+        10.0 * s,
+        ui::PANEL,
+    );
     for (i, (label, t)) in tools.into_iter().enumerate() {
         let r = Rect::new(
             panel.x + 8.0 * s + bw * i as f32,

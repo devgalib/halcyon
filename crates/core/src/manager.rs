@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 const FIRST_CID: u32 = 1000;
 const ADB_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Folder layout: `base/<image>`, `tools/<image>` and `instances/<name>`.
+/// Folder layout: `base/<image>`, `tools/crosvm` and `instances/<name>`.
 #[derive(Clone)]
 pub struct Manager {
     root: PathBuf,
@@ -135,12 +135,16 @@ impl Manager {
             }
             _ => e,
         })?;
-        create_data_disk(
+        let made = create_data_disk(
             &dir.join("data.img"),
             u64::from(config.disk_gib) << 30,
             u64::from(config.cid),
-        )?;
-        config.save(&dir.join("instance.conf"))
+        )
+        .and_then(|()| config.save(&dir.join("instance.conf")));
+        if made.is_err() {
+            let _ = remove_instance_files(&dir);
+        }
+        made
     }
 
     pub fn is_running(&self, name: &str) -> bool {
@@ -168,24 +172,18 @@ impl Manager {
         let dst = self.dir(to);
         fs::create_dir(&dst)
             .map_err(|_| fail(format!("an instance named {to:?} already exists")))?;
-        copy_sparse(&src.join("data.img"), &dst.join("data.img"))?;
-        config.save(&dst.join("instance.conf"))
+        let made = copy_sparse(&src.join("data.img"), &dst.join("data.img"))
+            .and_then(|()| config.save(&dst.join("instance.conf")));
+        if made.is_err() {
+            let _ = remove_instance_files(&dst);
+        }
+        made
     }
 
     /// Deletes one stopped instance, removing only files this program creates.
     pub fn delete(&self, name: &str) -> io::Result<()> {
         let dir = self.stopped(name)?;
-        for e in fs::read_dir(&dir)? {
-            let e = e?;
-            if e.file_type()?.is_dir() {
-                if e.file_name() == "audio" {
-                    fs::remove_dir_all(e.path())?;
-                }
-            } else {
-                fs::remove_file(e.path())?;
-            }
-        }
-        fs::remove_dir(&dir)
+        remove_instance_files(&dir)
     }
 
     pub fn start(&self, name: &str, display_socket: Option<PathBuf>) -> io::Result<Instance> {
@@ -203,7 +201,7 @@ impl Manager {
         let spec = VmSpec {
             name: name.into(),
             run_dir: self.run_dir.clone(),
-            tools: self.root.join("tools").join(&config.image),
+            tools: crate::catalog::tools_dir(self),
             kernel: base.kernel(),
             initrd: dir.join("initrd"),
             cmdline: base.cmdline()?,
@@ -386,6 +384,29 @@ pub fn enable_network(cid: u32) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Removes the files Halcyon itself puts into an instance folder, then the folder if nothing else is in it.
+fn remove_instance_files(dir: &Path) -> io::Result<()> {
+    let mut others = 0;
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let (name, is_dir) = (e.file_name(), e.file_type()?.is_dir());
+        let name = name.to_string_lossy();
+        match (&*name, is_dir) {
+            ("audio", true) => fs::remove_dir_all(e.path())?,
+            ("data.img" | "instance.conf" | "initrd" | "lock", false) => fs::remove_file(e.path())?,
+            (n, false) if n.ends_with(".log") || n.starts_with("hvc") => fs::remove_file(e.path())?,
+            _ => others += 1,
+        }
+    }
+    if others > 0 {
+        return Err(fail(format!(
+            "the instance is deleted, but your own files in {} were kept",
+            dir.display()
+        )));
+    }
+    fs::remove_dir(dir)
 }
 
 /// Copies a disk without filling its holes; shares blocks when the file system can.

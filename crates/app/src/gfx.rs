@@ -27,9 +27,6 @@ impl Rect {
     pub fn contains(&self, (x, y): (f32, f32)) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
-    pub fn inset(&self, d: f32) -> Self {
-        Self::new(self.x + d, self.y + d, self.w - 2.0 * d, self.h - 2.0 * d)
-    }
 }
 
 pub type Color = [f32; 4];
@@ -167,7 +164,6 @@ pub struct Gfx {
     lines: HashMap<Font, HashMap<String, Line>>,
     shelf: (u32, u32, u32),
     frame_no: u64,
-    pub adapter_name: String,
 }
 
 impl Gfx {
@@ -347,7 +343,6 @@ impl Gfx {
             lines: HashMap::new(),
             shelf: (1, 1, 0),
             frame_no: 0,
-            adapter_name: adapter.get_info().name,
         })
     }
 

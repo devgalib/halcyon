@@ -2,6 +2,7 @@ mod audio;
 mod cli;
 mod gfx;
 mod keys;
+mod manager_ui;
 mod ui;
 mod viewer;
 
