@@ -19,7 +19,7 @@ docs=(README.md LICENSE NOTICE docs/USER_GUIDE.md "$bin/THIRD-PARTY.txt")
 name="halcyon-$version-linux-x86_64"
 mkdir "$work/$name"
 install -m755 "$bin/halcyon-stripped" "$work/$name/halcyon"
-cp "${docs[@]}" packaging/{install.sh,halcyon.svg,halcyon.desktop} crates/app/assets/NotoSans-LICENSE.txt "$work/$name/"
+cp "${docs[@]}" packaging/{install.sh,halcyon.svg,halcyon.png,halcyon.desktop} crates/app/assets/NotoSans-LICENSE.txt "$work/$name/"
 tar -C "$work" --owner=0 --group=0 -czf "$dist/$name.tar.gz" "$name"
 
 # Fedora and relatives; the contents are listed in crates/app/Cargo.toml
@@ -30,6 +30,7 @@ root="$work/deb"
 install -Dm755 "$bin/halcyon-stripped" "$root/usr/bin/halcyon"
 install -Dm644 packaging/halcyon.desktop "$root/usr/share/applications/halcyon.desktop"
 install -Dm644 packaging/halcyon.svg "$root/usr/share/icons/hicolor/scalable/apps/halcyon.svg"
+install -Dm644 packaging/halcyon.png "$root/usr/share/icons/hicolor/256x256/apps/halcyon.png"
 install -Dm644 -t "$root/usr/share/doc/halcyon" "${docs[@]}"
 cat LICENSE crates/app/assets/NotoSans-LICENSE.txt > "$root/usr/share/doc/halcyon/copyright"
 mkdir "$work/control"

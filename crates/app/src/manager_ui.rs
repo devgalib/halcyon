@@ -511,9 +511,7 @@ impl App {
         let s = u.scale;
         u.g.fill(r, 0.0, ui::PANEL);
         u.g.fill(Rect::new(r.w - 1.0, 0.0, 1.0, r.h), 0.0, ui::LINE);
-        let logo = Rect::new(20.0 * s, 24.0 * s, 38.0 * s, 38.0 * s);
-        u.g.gradient(logo, 12.0 * s, ui::ACCENT, ui::ACCENT_2);
-        u.g.icon(logo, icons::SMARTPHONE, 22.0 * s, ui::ON_ACCENT);
+        u.g.logo(18.0 * s, 21.0 * s, 44.0 * s);
         u.label(70.0 * s, 31.0 * s, "Halcyon", ui::HEAD, ui::TEXT);
         let problems = self.checks.iter().any(|c| c.ok == Some(false));
         let tabs = [
@@ -656,8 +654,7 @@ impl App {
         let missing = self.images.is_empty();
         let logo = Rect::new(r.x + (r.w - 96.0 * s) / 2.0, r.h * 0.28, 96.0 * s, 96.0 * s);
         u.g.shadow(logo, 30.0 * s, 50.0 * s, rgba(0x5B8CFF, 0.35));
-        u.g.gradient(logo, 30.0 * s, ui::ACCENT, ui::ACCENT_2);
-        u.g.icon(logo, icons::ANDROID, 56.0 * s, ui::ON_ACCENT);
+        u.g.logo(logo.x, logo.y, logo.w);
         let mut line = Rect::new(r.x, logo.y + 124.0 * s, r.w, 34.0 * s);
         let f = u.font(ui::TITLE);
         u.g.text_centered(line, "Your first Android phone", f, ui::TEXT);

@@ -37,6 +37,7 @@ assets = [
     { source = "target/release/halcyon-stripped", dest = "/usr/bin/halcyon", mode = "755" },
     { source = "packaging/halcyon.desktop", dest = "/usr/share/applications/halcyon.desktop", mode = "644" },
     { source = "packaging/halcyon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/halcyon.svg", mode = "644" },
+    { source = "packaging/halcyon.png", dest = "/usr/share/icons/hicolor/256x256/apps/halcyon.png", mode = "644" },
     { source = "README.md", dest = "/usr/share/doc/halcyon/", mode = "644", doc = true },
     { source = "docs/USER_GUIDE.md", dest = "/usr/share/doc/halcyon/", mode = "644", doc = true },
     { source = "LICENSE", dest = "/usr/share/licenses/halcyon/", mode = "644" },

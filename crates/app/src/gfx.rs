@@ -472,29 +472,7 @@ impl Gfx {
                 let Some((size, rgba)) = read_png(path) else {
                     return false;
                 };
-                let t = texture(
-                    &self.device,
-                    size.0,
-                    size.1,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                );
-                self.queue.write_texture(
-                    t.as_image_copy(),
-                    &rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(size.0 * 4),
-                        rows_per_image: None,
-                    },
-                    t.size(),
-                );
-                let bind = bind(&self.device, &self.layout, &self.globals, &t, &self.sampler);
-                let new = Picture {
-                    name: name.into_owned(),
-                    stamp,
-                    size,
-                    bind,
-                };
+                let new = self.load(name.into_owned(), stamp, size, &rgba);
                 if let Some(i) = at {
                     self.pictures[i] = new;
                     i
@@ -519,6 +497,63 @@ impl Gfx {
             [radius, 2.0, 0.0, 0.0],
         );
         true
+    }
+
+    /// Draws Halcyon's logo, `size` pixels wide, from `x`, `y`.
+    pub fn logo(&mut self, x: f32, y: f32, size: f32) {
+        const NAME: &str = "logo";
+        let px = size.round().max(1.0) as u32;
+        let known = |p: &Picture| p.name == NAME && p.size.0 == px;
+        let at = self.pictures.iter().position(known).or_else(|| {
+            let (rgba, side, _) = logo()?;
+            let small = shrink(&rgba, side as usize, px as usize);
+            let new = self.load(NAME.into(), std::time::UNIX_EPOCH, (px, px), &small);
+            self.pictures.push(new);
+            Some(self.pictures.len() - 1)
+        });
+        if let Some(at) = at {
+            let r = Rect::new(x.round(), y.round(), px as f32, px as f32);
+            self.cuts.push((self.list.len(), Layer::Picture(at)));
+            // The corners match the rounded square in the logo.
+            let (inset, radius) = (r.w * 8.0 / 256.0, r.w * 56.0 / 256.0);
+            let part = inset / r.w;
+            let r = Rect::new(
+                r.x + inset,
+                r.y + inset,
+                r.w - 2.0 * inset,
+                r.h - 2.0 * inset,
+            );
+            let uv = [part, part, 1.0 - part, 1.0 - part];
+            self.push(r, uv, [1.0; 4], [radius, 2.0, 0.0, 0.0]);
+        }
+    }
+
+    fn load(
+        &self,
+        name: String,
+        stamp: std::time::SystemTime,
+        size: (u32, u32),
+        rgba: &[u8],
+    ) -> Picture {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let t = texture(&self.device, size.0, size.1, format);
+        self.queue.write_texture(
+            t.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.0 * 4),
+                rows_per_image: None,
+            },
+            t.size(),
+        );
+        let bind = bind(&self.device, &self.layout, &self.globals, &t, &self.sampler);
+        Picture {
+            name,
+            stamp,
+            size,
+            bind,
+        }
     }
 
     /// Draws the Android screen, turned by quarter turns, over everything drawn so far.
@@ -961,14 +996,49 @@ pub fn write_png(
         .map_err(io::Error::other)
 }
 
+/// The logo as RGBA with its width and height.
+fn logo() -> Option<(Vec<u8>, u32, u32)> {
+    let file = std::io::Cursor::new(include_bytes!("../../../packaging/halcyon.png"));
+    let mut reader = png::Decoder::new(file).read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    (info.color_type == png::ColorType::Rgba).then_some((rgba, info.width, info.height))
+}
+
+/// Scales a square RGBA picture by averaging, so that small sizes stay smooth.
+fn shrink(rgba: &[u8], from: usize, to: usize) -> Vec<u8> {
+    let span = |i: usize| {
+        let start = i * from / to;
+        start..((i + 1) * from).div_ceil(to).clamp(start + 1, from)
+    };
+    let mut out = Vec::with_capacity(to * to * 4);
+    for y in 0..to {
+        for x in 0..to {
+            // Colors count by their opacity; clear pixels have none.
+            let (mut sum, mut alpha, mut n) = ([0u32; 3], 0u32, 0u32);
+            for sy in span(y) {
+                for sx in span(x) {
+                    let p = &rgba[(sy * from + sx) * 4..][..4];
+                    let a = u32::from(p[3]);
+                    for (s, c) in sum.iter_mut().zip(p) {
+                        *s += u32::from(*c) * a;
+                    }
+                    alpha += a;
+                    n += 1;
+                }
+            }
+            out.extend(sum.map(|s| (s / alpha.max(1)) as u8));
+            out.push((alpha / n) as u8);
+        }
+    }
+    out
+}
+
 /// What all our windows share: the icon, and the name that links them to the menu entry.
 pub fn window_attributes() -> winit::window::WindowAttributes {
     let icon = || {
-        let file = std::io::Cursor::new(include_bytes!("../../../packaging/halcyon.png"));
-        let mut reader = png::Decoder::new(file).read_info().ok()?;
-        let mut rgba = vec![0; reader.output_buffer_size()?];
-        let info = reader.next_frame(&mut rgba).ok()?;
-        winit::window::Icon::from_rgba(rgba, info.width, info.height).ok()
+        let (rgba, w, h) = logo()?;
+        winit::window::Icon::from_rgba(rgba, w, h).ok()
     };
     let attrs = winit::window::Window::default_attributes().with_window_icon(icon());
     #[cfg(target_os = "linux")]
@@ -1010,5 +1080,22 @@ mod tests {
             let got = unrotate(turns, p);
             assert!((got.0 - want.0).abs() < 1e-6 && (got.1 - want.1).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn logo_loads_and_shrinks() {
+        let (rgba, w, h) = super::logo().unwrap();
+        assert_eq!(w, h);
+        for to in [1, 38, 96, 256, 300] {
+            let small = super::shrink(&rgba, w as usize, to);
+            assert_eq!(small.len(), to * to * 4);
+        }
+        assert_eq!(super::shrink(&rgba, 256, 256).len(), rgba.len());
+        let half = super::shrink(
+            &[200, 0, 0, 255, 0, 0, 0, 0, 200, 0, 0, 255, 0, 0, 0, 0],
+            2,
+            1,
+        );
+        assert_eq!(half, [200, 0, 0, 127]);
     }
 }
