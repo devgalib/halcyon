@@ -126,10 +126,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
         ["start", name] => start(&m, name),
         ["view", name] => crate::viewer::run(m, name).map_err(io::Error::other),
         ["ctl", name, _, ..] => {
-            let mut s = std::os::unix::net::UnixStream::connect(
-                m.run_dir().join(format!("{name}-app.sock")),
-            )
-            .map_err(|_| io::Error::other(format!("{name:?} has no open window")))?;
+            let mut s = halcyon_core::ipc::connect(&m.run_dir().join(format!("{name}-app.sock")))
+                .map_err(|_| io::Error::other(format!("{name:?} has no open window")))?;
             writeln!(s, "{}", args[2..].join(" "))?;
             io::copy(&mut s, &mut io::stdout())?;
             Ok(())

@@ -520,12 +520,11 @@ impl Gfx {
     }
 
     /// Uploads a new guest frame unless it is already on the GPU.
-    #[cfg(target_os = "linux")]
     pub fn upload(&mut self, f: &Frame) {
-        use halcyon_display::{Pixels, wayland};
-        let format = match f.fourcc {
-            wayland::FOURCC_AB24 | wayland::FOURCC_XB24 => wgpu::TextureFormat::Rgba8Unorm,
-            _ => wgpu::TextureFormat::Bgra8Unorm,
+        let format = if f.red_first() {
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            wgpu::TextureFormat::Bgra8Unorm
         };
         let fits = self.guest.as_ref().is_some_and(|g| {
             (g.texture.width(), g.texture.height(), g.texture.format())
@@ -551,9 +550,7 @@ impl Gfx {
             return;
         }
         guest.serial = f.serial;
-        let Pixels::Shm(p) = &f.pixels else { return };
-        let len = p.stride * (f.height as usize - 1) + f.width as usize * 4;
-        let Some(bytes) = p.pool.bytes(p.offset, len) else {
+        let Some((bytes, stride)) = f.bytes() else {
             return;
         };
         self.queue.write_texture(
@@ -561,7 +558,7 @@ impl Gfx {
             bytes,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(p.stride as u32),
+                bytes_per_row: Some(stride as u32),
                 rows_per_image: None,
             },
             guest.texture.size(),

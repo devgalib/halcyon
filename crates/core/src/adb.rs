@@ -41,31 +41,29 @@ fn bad(msg: impl Into<String>) -> io::Error {
 }
 
 impl Adb {
-    #[cfg(target_os = "linux")]
+    /// Connects to a running instance; `cid` is its number in the settings.
     pub fn connect(cid: u32, timeout: Duration) -> io::Result<Self> {
-        let s = vsock::VsockStream::connect_with_cid_port(cid, ADB_PORT)?;
-        let limit = |t: Duration| {
-            s.set_read_timeout(Some(t))
-                .and(s.set_write_timeout(Some(t)))
-        };
         // A frozen Android should be noticed soon, whatever the command.
-        limit(timeout.min(Duration::from_secs(10)))?;
-        let adb = Self::handshake(Box::new(s.try_clone()?))?;
-        limit(timeout)?;
-        Ok(adb)
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub fn connect(port: u32, timeout: Duration) -> io::Result<Self> {
-        // Other systems forward the guest's adb port to a local TCP port.
-        let port = u16::try_from(port).unwrap_or(ADB_PORT as u16);
-        let s = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        let first = timeout.min(Duration::from_secs(10));
+        #[cfg(target_os = "linux")]
+        if !halcyon_vm::uses_qemu() {
+            let s = vsock::VsockStream::connect_with_cid_port(cid, ADB_PORT)?;
+            let limit = |t| {
+                s.set_read_timeout(Some(t))
+                    .and(s.set_write_timeout(Some(t)))
+            };
+            limit(first)?;
+            let adb = Self::handshake(Box::new(s.try_clone()?))?;
+            limit(timeout)?;
+            return Ok(adb);
+        }
+        let s = std::net::TcpStream::connect(("127.0.0.1", halcyon_vm::adb_port(cid)))?;
         s.set_nodelay(true)?;
-        let limit = |t: Duration| {
+        let limit = |t| {
             s.set_read_timeout(Some(t))
                 .and(s.set_write_timeout(Some(t)))
         };
-        limit(timeout.min(Duration::from_secs(10)))?;
+        limit(first)?;
         let adb = Self::handshake(Box::new(s.try_clone()?))?;
         limit(timeout)?;
         Ok(adb)
@@ -100,7 +98,7 @@ impl Adb {
     fn recv(&mut self) -> io::Result<(u32, u32, u32, Vec<u8>)> {
         let mut h = [0u8; 24];
         self.io.read_exact(&mut h).map_err(|e| match e.kind() {
-            io::ErrorKind::WouldBlock => {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
                 io::Error::new(io::ErrorKind::TimedOut, "Android did not answer in time")
             }
             _ => e,

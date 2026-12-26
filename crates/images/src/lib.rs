@@ -1,6 +1,7 @@
 //! Android image handling: boot images, sparse images, GPT disks and boot configuration.
 pub mod bootconfig;
 pub mod bootimg;
+pub mod cpio;
 pub mod gpt;
 pub mod prepare;
 pub mod sparse;

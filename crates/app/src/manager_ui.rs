@@ -39,7 +39,7 @@ pub enum Event {
     Progress(String, String, u32),
     InstallDone(String, Result<(), String>),
     Finished(String),
-    Command(String, std::os::unix::net::UnixStream),
+    Command(String, halcyon_core::ipc::Stream),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -108,12 +108,10 @@ pub fn run(manager: Manager) -> Result<(), String> {
         .map_err(|e| format!("no display available: {e}"))?;
     let proxy = event_loop.create_proxy();
     let socket = manager.run_dir().join("manager-app.sock");
-    if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+    if halcyon_core::ipc::connect(&socket).is_ok() {
         return Err("the manager window is already open".into());
     }
-    halcyon_vm::crosvm::remove_socket(&socket)
-        .and_then(|()| crate::viewer::listen(&socket, proxy.clone(), Event::Command))
-        .map_err(|e| e.to_string())?;
+    crate::viewer::listen(&socket, proxy.clone(), Event::Command).map_err(|e| e.to_string())?;
     let mut app = App {
         checks: check::run(&manager),
         manager,
@@ -314,7 +312,7 @@ impl App {
             Act::Start(n) => self.start(&n),
             Act::Show(n) => {
                 let path = self.manager.run_dir().join(format!("{n}-app.sock"));
-                if let Ok(mut s) = std::os::unix::net::UnixStream::connect(path) {
+                if let Ok(mut s) = halcyon_core::ipc::connect(&path) {
                     let _ = io::Write::write_all(&mut s, b"focus\n");
                 } else {
                     self.say(format!("{n} runs without a window"), false);

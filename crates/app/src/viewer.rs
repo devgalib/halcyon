@@ -6,13 +6,16 @@ use crate::ui::{self, Input, Kind, Ui};
 use halcyon_core::adb::Adb;
 use halcyon_core::clipboard;
 use halcyon_core::config::Config;
+use halcyon_core::ipc;
 use halcyon_core::manager::{Instance, Manager, boot_completed, prepare_guest, watch_screen};
-use halcyon_display::{Frame, Pixels, wayland};
+#[cfg(target_os = "linux")]
+use halcyon_display::wayland;
+use halcyon_display::{Frame, vnc};
 use halcyon_input::device::{Keyboard, Touch};
 use halcyon_input::macros::{Macro, Op, Player};
 use halcyon_input::mapping::{Action, Binding, Look, Mapper, Profile};
+use halcyon_vm::Display;
 use std::io::{self, BufRead, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,35 +39,39 @@ pub enum Event {
     Frame,
     Ready(Duration),
     Message(String),
-    Command(String, UnixStream),
+    Command(String, ipc::Stream),
     /// Package in front and Android's rotation in quarter turns.
     App(String, u8),
     VmStopped,
 }
 
-/// Socket the VM connects to; writes are dropped until it does.
-#[derive(Clone, Default)]
-struct GuestSocket(Arc<Mutex<Option<UnixStream>>>);
+type Pipe = Box<dyn Write + Send>;
 
+/// Socket the VM connects to; writes are dropped until it does.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Default)]
+struct GuestSocket(Arc<Mutex<Option<ipc::Stream>>>);
+
+#[cfg(target_os = "linux")]
 impl GuestSocket {
-    fn listen(path: &Path) -> io::Result<Self> {
-        halcyon_vm::crosvm::remove_socket(path)?;
-        let l = UnixListener::bind(path)?;
+    fn listen(path: &Path) -> io::Result<Pipe> {
+        let l = ipc::listen(path)?;
         let me = Self::default();
         let slot = me.0.clone();
         std::thread::Builder::new()
             .name("input-accept".into())
             .spawn(move || {
-                if let Ok((s, _)) = l.accept() {
+                if let Ok(s) = ipc::accept(&l) {
                     // A stuck guest must never freeze the window.
                     let _ = s.set_nonblocking(true);
                     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
                 }
             })?;
-        Ok(me)
+        Ok(Box::new(me))
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Write for GuestSocket {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         if let Some(s) = &mut *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
@@ -75,6 +82,13 @@ impl Write for GuestSocket {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Keeps the connection that delivers the picture.
+enum Screen {
+    #[cfg(target_os = "linux")]
+    Wayland(#[allow(dead_code)] wayland::Server),
+    Vnc,
 }
 
 /// Frame timing over the last second.
@@ -135,6 +149,13 @@ impl Stats {
 }
 
 /// CPU time in 1/100 s and resident memory in MB of a process.
+#[cfg(windows)]
+pub fn usage(pid: u32) -> (u64, u64) {
+    halcyon_vm::windows::usage(pid).unwrap_or_default()
+}
+
+/// CPU time in 1/100 s and resident memory in MB of a process.
+#[cfg(not(windows))]
 pub fn usage(pid: u32) -> (u64, u64) {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
     let ticks = stat
@@ -182,14 +203,14 @@ struct Recording {
 struct Viewer {
     manager: Manager,
     instance: Instance,
-    _server: wayland::Server,
+    _server: Screen,
     latest: Arc<halcyon_display::Latest>,
     proxy: EventLoopProxy<Event>,
     window: Option<Arc<Window>>,
     gfx: Option<Gfx>,
     input: Input,
-    touch: Touch<GuestSocket>,
-    keyboard: Keyboard<GuestSocket>,
+    touch: Touch<Pipe>,
+    keyboard: Keyboard<Pipe>,
     mapper: Option<Mapper>,
     mapping_on: bool,
     captured: bool,
@@ -232,41 +253,65 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
     let text = |e: io::Error| e.to_string();
 
     let run_dir = manager.run_dir().to_owned();
-    let display_socket = run_dir.join(format!("{name}-wl.sock"));
-    let touch_path = run_dir.join(format!("{name}-touch.sock"));
-    let keys_path = run_dir.join(format!("{name}-keys.sock"));
     let app_path = run_dir.join(format!("{name}-app.sock"));
     if manager.is_running(name) {
         return Err(format!("{name:?} is already running"));
     }
-    for p in [&display_socket, &app_path] {
-        halcyon_vm::crosvm::remove_socket(p).map_err(text)?;
-    }
     let config = manager.config(name).map_err(text)?;
-    // crosvm needs the buffer sharing protocol to be offered, even though it then sends shared memory.
-    let formats = [
-        wayland::FOURCC_AR24,
-        wayland::FOURCC_XR24,
-        wayland::FOURCC_AB24,
-        wayland::FOURCC_XB24,
-    ]
-    .map(|f| (f, 0));
     let notify = proxy.clone();
-    let server = wayland::Server::start(&display_socket, formats.into(), move || {
+    let notify = move || {
         let _ = notify.send_event(Event::Frame);
-    })
-    .map_err(text)?;
-    let touch = Touch::new(
-        GuestSocket::listen(&touch_path).map_err(text)?,
-        config.width,
-        config.height,
-    );
-    let keyboard = Keyboard(GuestSocket::listen(&keys_path).map_err(text)?);
-    let instance = manager.start(name, Some(display_socket)).map_err(text)?;
-    let audio = config
-        .audio
+    };
+    #[cfg(target_os = "linux")]
+    let crosvm = if halcyon_vm::uses_qemu() {
+        None
+    } else {
+        let socket = |kind: &str| run_dir.join(format!("{name}-{kind}.sock"));
+        let screen = socket("wl");
+        halcyon_vm::remove_socket(&screen).map_err(text)?;
+        // crosvm needs the buffer sharing protocol to be offered, even though it then sends shared memory.
+        let formats = [
+            wayland::FOURCC_AR24,
+            wayland::FOURCC_XR24,
+            wayland::FOURCC_AB24,
+            wayland::FOURCC_XB24,
+        ]
+        .map(|f| (f, 0));
+        let server =
+            wayland::Server::start(&screen, formats.into(), notify.clone()).map_err(text)?;
+        let touch = GuestSocket::listen(&socket("touch")).map_err(text)?;
+        let keys = GuestSocket::listen(&socket("keys")).map_err(text)?;
+        Some((
+            server.latest.clone(),
+            Screen::Wayland(server),
+            Display::Wayland(screen),
+            (touch, keys),
+        ))
+    };
+    #[cfg(not(target_os = "linux"))]
+    let crosvm = None;
+    let (latest, server, display, sockets) = match crosvm {
+        Some((latest, server, display, sockets)) => (latest, server, display, Some(sockets)),
+        None => {
+            let s = vnc::Server::start(notify).map_err(text)?;
+            (s.latest, Screen::Vnc, Display::Vnc(s.port), None)
+        }
+    };
+    let instance = manager.start(name, Some(display)).map_err(text)?;
+    let (touch, keys) = instance
+        .vm
+        .input()
+        .or(sockets)
+        .ok_or("this machine takes no input")?;
+    let touch = Touch::new(touch, config.width, config.height);
+    let keyboard = Keyboard(keys);
+    // QEMU plays the sound itself.
+    #[cfg(unix)]
+    let audio = (config.audio && !halcyon_vm::uses_qemu())
         .then(|| Audio::start(instance.spec.dir.join("audio")).ok())
         .flatten();
+    #[cfg(not(unix))]
+    let audio = None;
     watch_boot(config.clone(), proxy.clone());
     listen(&app_path, proxy.clone(), Event::Command).map_err(text)?;
 
@@ -277,7 +322,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
 
     let mut v = Viewer {
         manager,
-        latest: server.latest.clone(),
+        latest,
         _server: server,
         instance,
         proxy,
@@ -398,11 +443,11 @@ fn clipboard_worker(cid: u32, proxy: EventLoopProxy<Event>) -> Sender<Clip> {
 pub fn listen<E: Send + 'static>(
     path: &Path,
     proxy: EventLoopProxy<E>,
-    event: fn(String, UnixStream) -> E,
+    event: fn(String, ipc::Stream) -> E,
 ) -> io::Result<()> {
-    let l = UnixListener::bind(path)?;
+    let l = ipc::listen(path)?;
     std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
+        while let Ok(s) = ipc::accept(&l) {
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut line = String::new();
             if let Ok(r) = s.try_clone()
@@ -472,15 +517,8 @@ impl Viewer {
                 .latest
                 .get()
                 .ok_or_else(|| io::Error::other("there is no picture yet"))?;
-            let Pixels::Shm(p) = &f.pixels else {
-                return Err(io::Error::other("unsupported frame"));
-            };
-            let len = p.stride * (f.height as usize - 1) + f.width as usize * 4;
-            let bytes = p
-                .pool
-                .bytes(p.offset, len)
-                .ok_or_else(|| io::Error::other("invalid frame"))?;
-            write_png(&path, f.width, f.height, bytes, p.stride, true)?;
+            let (bytes, stride) = f.bytes().ok_or_else(|| io::Error::other("invalid frame"))?;
+            write_png(&path, f.width, f.height, bytes, stride, !f.red_first())?;
             Ok(path)
         });
         self.say(match result {
@@ -1208,12 +1246,11 @@ fn file_name(p: &Path) -> String {
 }
 
 fn copy_frame(f: &Frame, w: usize, h: usize, out: &mut [u8]) {
-    let Pixels::Shm(p) = &f.pixels else { return };
     if (f.width as usize, f.height as usize) != (w, h) {
         return;
     }
-    if let Some(src) = p.pool.bytes(p.offset, p.stride * (h - 1) + w * 4) {
-        for (row, dst) in src.chunks(p.stride).zip(out.chunks_exact_mut(w * 4)) {
+    if let Some((src, stride)) = f.bytes() {
+        for (row, dst) in src.chunks(stride).zip(out.chunks_exact_mut(w * 4)) {
             dst.copy_from_slice(&row[..w * 4]);
         }
     }

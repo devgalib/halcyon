@@ -31,6 +31,7 @@ impl Base {
     /// Writes this instance's initrd: shared ramdisk plus vendor and instance boot settings.
     pub fn write_initrd(&self, out: &Path, extra: &[(String, String)]) -> io::Result<()> {
         let mut initrd = fs::read(self.ramdisk())?;
+        crate::cpio::append(&mut initrd, RAMDISK_PROPS, KEEP_NETWORK_NAME);
         let vendor = fs::read_to_string(self.dir.join("bootconfig"))?;
         let conf = bootconfig::merge(&vendor, extra).map_err(bad)?;
         let t = bootconfig::trailer(conf.as_bytes(), initrd.len());
@@ -38,6 +39,11 @@ impl Base {
         fs::write(out, initrd)
     }
 }
+
+/// Android reads properties from this file before anything else.
+const RAMDISK_PROPS: &str = "system/etc/ramdisk/build.prop";
+/// Otherwise the image hides its network card to use an emulated Wi-Fi that we don't have.
+const KEEP_NETWORK_NAME: &[u8] = b"ro.vendor.disable_rename_eth0=1\n";
 
 const FLASHED: [(&str, &str); 8] = [
     ("boot_a", "boot.img"),

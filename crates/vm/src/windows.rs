@@ -1,0 +1,97 @@
+//! The few Windows functions we need beyond the standard library.
+use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::process::Child;
+use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+use windows_sys::Win32::System::JobObjects::*;
+use windows_sys::Win32::System::ProcessStatus::*;
+use windows_sys::Win32::System::Threading::*;
+
+fn check(ok: i32) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Ends the virtual machine together with this program, even after a crash.
+pub struct Job(#[allow(dead_code)] OwnedHandle);
+
+impl Job {
+    pub fn new(child: &Child) -> io::Result<Self> {
+        // SAFETY: plain calls with valid pointers; the new handle is owned right away.
+        unsafe {
+            let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(raw);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            check(SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of_val(&limits) as u32,
+            ))?;
+            check(AssignProcessToJobObject(
+                job.as_raw_handle(),
+                child.as_raw_handle(),
+            ))?;
+            Ok(Self(job))
+        }
+    }
+}
+
+fn open(pid: u32, access: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: the returned handle is checked and then owned.
+    unsafe {
+        let h = OpenProcess(access, 0, pid);
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedHandle::from_raw_handle(h))
+    }
+}
+
+/// Lets a process use only this many processors; `None` lifts the limit.
+pub fn limit_process(pid: u32, count: Option<usize>) -> io::Result<()> {
+    let p = open(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION)?;
+    let (mut own, mut all) = (0usize, 0usize);
+    // SAFETY: valid handle and pointers.
+    unsafe {
+        check(GetProcessAffinityMask(
+            p.as_raw_handle() as HANDLE,
+            &mut own,
+            &mut all,
+        ))?;
+        let mut left = count.unwrap_or(usize::MAX).max(1);
+        let mut mask = 0;
+        for bit in (0..usize::BITS).rev().map(|b| 1usize << b) {
+            if all & bit != 0 && left > 0 {
+                mask |= bit;
+                left -= 1;
+            }
+        }
+        check(SetProcessAffinityMask(p.as_raw_handle() as HANDLE, mask))
+    }
+}
+
+/// CPU time in 1/100 s and memory in MB.
+pub fn usage(pid: u32) -> io::Result<(u64, u64)> {
+    let p = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ)?;
+    // SAFETY: valid handle; the structures are plain data that the calls fill in.
+    unsafe {
+        let mut t: [FILETIME; 4] = std::mem::zeroed();
+        let [a, b, kernel, user] = &mut t;
+        check(GetProcessTimes(p.as_raw_handle(), a, b, kernel, user))?;
+        let ticks = |f: &FILETIME| {
+            ((u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)) / 100_000
+        };
+        let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        let size = size_of_val(&m) as u32;
+        check(K32GetProcessMemoryInfo(p.as_raw_handle(), &mut m, size))?;
+        Ok((ticks(kernel) + ticks(user), m.WorkingSetSize as u64 >> 20))
+    }
+}

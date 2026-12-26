@@ -4,5 +4,6 @@ pub mod catalog;
 pub mod check;
 pub mod clipboard;
 pub mod config;
+pub mod ipc;
 pub mod manager;
 pub mod power;

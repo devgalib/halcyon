@@ -2,7 +2,8 @@
 //!
 //! The official `secure_env` program does the work. Its files hold the keys for the instance's encrypted
 //! data, so they stay in the instance folder and must be copied with it.
-use crate::crosvm::{ensure_fifo, open_fifo, remove_socket};
+use crate::crosvm::{ensure_fifo, open_fifo};
+use crate::remove_socket;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};

@@ -2,7 +2,7 @@
 use crate::adb::Adb;
 use crate::config::{Config, valid_name};
 use halcyon_images::prepare::{Base, create_data_disk};
-use halcyon_vm::{Backend, Vm, VmSpec, default_backend};
+use halcyon_vm::{Display, Vm, VmSpec, default_backend};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -152,10 +152,7 @@ impl Manager {
     }
 
     pub fn is_running(&self, name: &str) -> bool {
-        #[cfg(target_os = "linux")]
-        return halcyon_vm::crosvm::is_locked(&self.dir(name));
-        #[cfg(not(target_os = "linux"))]
-        return false;
+        halcyon_vm::is_locked(&self.dir(name))
     }
 
     fn stopped(&self, name: &str) -> io::Result<PathBuf> {
@@ -191,7 +188,7 @@ impl Manager {
         remove_instance_files(&dir)
     }
 
-    pub fn start(&self, name: &str, display_socket: Option<PathBuf>) -> io::Result<Instance> {
+    pub fn start(&self, name: &str, display: Option<Display>) -> io::Result<Instance> {
         let dir = self.stopped(name)?;
         let config = self.config(name)?;
         let base = Base {
@@ -231,7 +228,7 @@ impl Manager {
             network: config.network,
             audio: config.audio,
             debug_log: config.debug_log,
-            display_socket,
+            display,
             dir,
         };
         let backend = default_backend();
@@ -291,7 +288,7 @@ impl Manager {
             std::thread::sleep(Duration::from_millis(100));
         }
         #[cfg(target_os = "linux")]
-        {
+        if !halcyon_vm::uses_qemu() {
             let socket = self.run_dir.join(format!("{name}-ctl.sock"));
             let tools = crate::catalog::tools_dir(self);
             let quick = Instant::now() + Duration::from_secs(3);
@@ -303,6 +300,9 @@ impl Manager {
             if self.is_running(name) {
                 halcyon_vm::crosvm::kill(&socket)?;
             }
+        }
+        if halcyon_vm::uses_qemu() {
+            halcyon_vm::qemu::kill(&self.dir(name))?;
         }
         let end = Instant::now() + Duration::from_secs(5);
         while self.is_running(name) {
@@ -473,7 +473,9 @@ fn remove_instance_files(dir: &Path) -> io::Result<()> {
         let name = name.to_string_lossy();
         match (&*name, is_dir) {
             ("audio" | KEYS, true) => fs::remove_dir_all(e.path())?,
-            ("data.img" | "instance.conf" | "initrd" | "lock", false) => fs::remove_file(e.path())?,
+            ("data.img" | "instance.conf" | "initrd" | "lock" | "vm.pid", false) => {
+                fs::remove_file(e.path())?
+            }
             (n, false) if n.ends_with(".log") || n.starts_with("hvc") => fs::remove_file(e.path())?,
             _ => others += 1,
         }
