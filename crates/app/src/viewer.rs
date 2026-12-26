@@ -3,8 +3,10 @@ use crate::audio::Audio;
 use crate::gfx::{Gfx, Rect, rgb, rgba, unrotate, write_png};
 use crate::keys;
 use crate::ui::{self, Input, Kind, Ui};
-use halcyon_core::adb::{self, Adb};
-use halcyon_core::manager::{Instance, Manager, boot_completed, enable_network};
+use halcyon_core::adb::Adb;
+use halcyon_core::clipboard;
+use halcyon_core::config::Config;
+use halcyon_core::manager::{Instance, Manager, boot_completed, prepare_guest, watch_screen};
 use halcyon_display::{Frame, Pixels, wayland};
 use halcyon_input::device::{Keyboard, Touch};
 use halcyon_input::macros::{Macro, Op, Player};
@@ -14,6 +16,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -34,7 +37,8 @@ pub enum Event {
     Ready(Duration),
     Message(String),
     Command(String, UnixStream),
-    App(String),
+    /// Package in front and Android's rotation in quarter turns.
+    App(String, u8),
     VmStopped,
 }
 
@@ -198,7 +202,6 @@ struct Viewer {
     stats: Stats,
     audio: Option<Audio>,
     ready: bool,
-    started: Instant,
     message: Option<(String, Instant)>,
     macro_start: Option<Instant>,
     recorded: Macro,
@@ -210,7 +213,7 @@ struct Viewer {
     focused: bool,
     eco: bool,
     pads: Option<gilrs::Gilrs>,
-    ctrl: bool,
+    clipboard: Option<Sender<Clip>>,
     closing: bool,
 }
 
@@ -241,7 +244,13 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
     }
     let config = manager.config(name).map_err(text)?;
     // crosvm needs the buffer sharing protocol to be offered, even though it then sends shared memory.
-    let formats = [wayland::FOURCC_AR24, wayland::FOURCC_XR24, wayland::FOURCC_AB24, wayland::FOURCC_XB24].map(|f| (f, 0));
+    let formats = [
+        wayland::FOURCC_AR24,
+        wayland::FOURCC_XR24,
+        wayland::FOURCC_AB24,
+        wayland::FOURCC_XB24,
+    ]
+    .map(|f| (f, 0));
     let notify = proxy.clone();
     let server = wayland::Server::start(&display_socket, formats.into(), move || {
         let _ = notify.send_event(Event::Frame);
@@ -258,8 +267,12 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
         .audio
         .then(|| Audio::start(instance.spec.dir.join("audio")).ok())
         .flatten();
-    watch_boot(config.cid, config.network, proxy.clone());
+    watch_boot(config.clone(), proxy.clone());
     listen_commands(&app_path, proxy.clone()).map_err(text)?;
+
+    let clipboard = config
+        .clipboard
+        .then(|| clipboard_worker(config.cid, proxy.clone()));
 
     let mut v = Viewer {
         manager,
@@ -284,7 +297,6 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
         stats: Stats::new(),
         audio,
         ready: false,
-        started: Instant::now(),
         message: None,
         macro_start: None,
         recorded: Macro::default(),
@@ -296,7 +308,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
         focused: true,
         eco: false,
         pads: gilrs::Gilrs::new().ok(),
-        ctrl: false,
+        clipboard,
         closing: false,
     };
     event_loop.run_app(&mut v).map_err(|e| e.to_string())?;
@@ -305,7 +317,8 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn watch_boot(cid: u32, network: bool, proxy: EventLoopProxy<Event>) {
+fn watch_boot(config: Config, proxy: EventLoopProxy<Event>) {
+    let cid = config.cid;
     std::thread::spawn(move || {
         let start = Instant::now();
         while !boot_completed(cid) {
@@ -320,34 +333,64 @@ fn watch_boot(cid: u32, network: bool, proxy: EventLoopProxy<Event>) {
         if proxy.send_event(Event::Ready(start.elapsed())).is_err() {
             return;
         }
-        if network && let Err(e) = enable_network(cid) {
+        if let Err(e) = prepare_guest(&config) {
             let _ = proxy.send_event(Event::Message(e.to_string()));
         }
         // Follow the app in front, so the right key mapping profile loads by itself.
-        let mut last = String::new();
-        loop {
-            let app = foreground_app(cid).unwrap_or_default();
-            if app != last {
-                last.clone_from(&app);
-                if proxy.send_event(Event::App(app)).is_err() {
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
+        let _ = watch_screen(cid, |app, turns| {
+            proxy.send_event(Event::App(app.to_owned(), turns)).is_ok()
+        });
     });
 }
 
-fn foreground_app(cid: u32) -> io::Result<String> {
-    let out = Adb::connect(cid, Duration::from_secs(5))?
-        .shell("dumpsys activity activities | grep -m1 mFocusedApp=")?
-        .text();
-    // mFocusedApp=ActivityRecord{hash u0 package/.Activity t7}
-    Ok(out
-        .split_whitespace()
-        .find_map(|w| w.split_once('/'))
-        .map(|(p, _)| p.to_owned())
-        .unwrap_or_default())
+enum Clip {
+    ToGuest,
+    ToHost,
+    Paste,
+}
+
+/// Shares the clipboard when the window gains or loses focus, so nothing runs in between.
+fn clipboard_worker(cid: u32, proxy: EventLoopProxy<Event>) -> Sender<Clip> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        // Kept open: on Linux the program that copied has to serve the text.
+        let Ok(mut host) = arboard::Clipboard::new() else {
+            return;
+        };
+        let mut last = String::new();
+        for job in rx {
+            let result = match job {
+                Clip::ToHost => clipboard::get(cid).map(|t| {
+                    if let Some(t) = t.filter(|t| !t.is_empty() && *t != last)
+                        && host.set_text(t.clone()).is_ok()
+                    {
+                        last = t;
+                    }
+                }),
+                Clip::ToGuest | Clip::Paste => {
+                    let text = host.get_text().unwrap_or_default();
+                    let sent = if text.is_empty() || text == last {
+                        Ok(())
+                    } else {
+                        clipboard::set(cid, &text).map(|()| last = text)
+                    };
+                    if matches!(job, Clip::Paste) && sent.is_ok() {
+                        Adb::connect(cid, Duration::from_secs(5))
+                            .and_then(|a| a.shell("input keyevent PASTE"))
+                            .map(drop)
+                    } else {
+                        sent
+                    }
+                }
+            };
+            if let Err(e) = result
+                && proxy.send_event(Event::Message(e.to_string())).is_err()
+            {
+                return;
+            }
+        }
+    });
+    tx
 }
 
 /// Local control socket, used by `halcyon ctl` and automated tests.
@@ -438,7 +481,7 @@ impl Viewer {
             Ok(path)
         });
         self.say(match result {
-            Ok(p) => format!("Saved {}", p.display()),
+            Ok(p) => format!("Saved in screenshots: {}", file_name(&p)),
             Err(e) => format!("Screenshot failed: {e}"),
         });
     }
@@ -520,7 +563,7 @@ impl Viewer {
             r.stop.store(true, Ordering::Relaxed);
             let ok = r.child.wait().is_ok_and(|s| s.success());
             self.say(if ok {
-                format!("Saved {}", r.path.display())
+                format!("Saved in recordings: {}", file_name(&r.path))
             } else {
                 "The recording could not be saved".into()
             });
@@ -528,13 +571,10 @@ impl Viewer {
     }
 
     fn rotate(&mut self) {
-        self.turns = (self.turns + 1) & 3;
-        let _ = self.touch.release_all();
+        let next = (5 - self.turns) & 3;
         self.shell(format!(
-            "settings put system accelerometer_rotation 0; settings put system user_rotation {}",
-            self.turns
+            "settings put system accelerometer_rotation 0; settings put system user_rotation {next}"
         ));
-        self.fit_window();
     }
 
     fn fit_window(&self) {
@@ -754,14 +794,11 @@ impl Viewer {
         }
     }
 
-    fn paste(&mut self) {
-        match arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-            Ok(text) if text.is_ascii() => self.shell(format!(
-                "input text {}",
-                adb::quote(&text.replace(' ', "%s"))
-            )),
-            Ok(_) => self.say("Pasting supports plain Latin text only for now"),
-            Err(_) => self.say("The clipboard has no text"),
+    fn clip(&self, job: Clip) {
+        if self.ready
+            && let Some(c) = &self.clipboard
+        {
+            let _ = c.send(job);
         }
     }
 
@@ -847,7 +884,7 @@ impl Viewer {
             "play" => self.play_macro(),
             "stats" => self.overlay = !self.overlay,
             "fullscreen" => self.toggle_fullscreen(),
-            "paste" => self.paste(),
+            "paste" => self.clip(Clip::Paste),
             _ => return Err(format!("unknown action {name}")),
         }
         self.redraw();
@@ -877,9 +914,6 @@ impl Viewer {
     }
 
     fn key(&mut self, code: KeyCode, down: bool, repeat: bool) {
-        if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) {
-            self.ctrl = down;
-        }
         if down && !repeat {
             match code {
                 KeyCode::F11 => return self.toggle_fullscreen(),
@@ -894,7 +928,6 @@ impl Viewer {
                     return self.redraw();
                 }
                 KeyCode::F8 => return self.set_captured(!self.captured),
-                KeyCode::KeyV if self.ctrl => return self.paste(),
                 _ => {}
             }
         }
@@ -1168,6 +1201,12 @@ impl Viewer {
     }
 }
 
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 fn copy_frame(f: &Frame, w: usize, h: usize, out: &mut [u8]) {
     let Pixels::Shm(p) = &f.pixels else { return };
     if (f.width as usize, f.height as usize) != (w, h) {
@@ -1390,7 +1429,17 @@ impl ApplicationHandler<Event> for Viewer {
                 self.redraw();
             }
             Event::Message(m) => self.say(m),
-            Event::App(app) => {
+            Event::App(app, rotation) => {
+                // The picture has to turn against Android's rotation.
+                let turns = (4 - rotation) & 3;
+                if turns != self.turns {
+                    self.turns = turns;
+                    let _ = self.touch.release_all();
+                    self.fit_window();
+                }
+                if app == self.app {
+                    return self.redraw();
+                }
                 self.app = app;
                 if self.editor.is_none() {
                     self.load_profile();
@@ -1452,6 +1501,7 @@ impl ApplicationHandler<Event> for Viewer {
                     self.release_input();
                 }
                 self.set_eco(!on);
+                self.clip(if on { Clip::ToGuest } else { Clip::ToHost });
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.input.pointer = (position.x as f32, position.y as f32);

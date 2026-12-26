@@ -16,6 +16,7 @@ pub struct Config {
     pub fps: u32,
     pub network: bool,
     pub audio: bool,
+    pub clipboard: bool,
     pub debug_log: bool,
     /// Unique per instance; also its vsock address.
     pub cid: u32,
@@ -34,6 +35,7 @@ impl Default for Config {
             fps: 60,
             network: true,
             audio: true,
+            clipboard: true,
             debug_log: false,
             cid: 0,
         }
@@ -54,6 +56,7 @@ impl Config {
             ("fps", self.fps.to_string()),
             ("network", self.network.to_string()),
             ("audio", self.audio.to_string()),
+            ("clipboard", self.clipboard.to_string()),
             ("debug_log", self.debug_log.to_string()),
             ("cid", self.cid.to_string()),
         ] {
@@ -88,6 +91,7 @@ impl Config {
             "fps" => self.fps = number(15, 240)?,
             "network" => self.network = flag()?,
             "audio" => self.audio = flag()?,
+            "clipboard" => self.clipboard = flag()?,
             "debug_log" => self.debug_log = flag()?,
             "cid" => self.cid = number(3, u32::MAX - 1)?,
             _ => return Err(format!("unknown setting {key:?}")),

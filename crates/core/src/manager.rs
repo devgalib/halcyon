@@ -300,9 +300,7 @@ impl Instance {
             }
             if boot_completed(self.config.cid) {
                 let took = start.elapsed();
-                if self.config.network {
-                    enable_network(self.config.cid)?;
-                }
+                prepare_guest(&self.config)?;
                 return Ok(took);
             }
             std::thread::sleep(Duration::from_millis(150));
@@ -315,6 +313,63 @@ pub fn boot_completed(cid: u32) -> bool {
     Adb::connect(cid, Duration::from_secs(3))
         .and_then(|a| a.shell("getprop sys.boot_completed"))
         .is_ok_and(|o| o.text() == "1")
+}
+
+/// Settings applied after each start: network, no lock screen, screen always on, host time zone.
+pub fn prepare_guest(config: &Config) -> io::Result<()> {
+    if config.network {
+        enable_network(config.cid)?;
+    }
+    let mut script = String::from(
+        "locksettings set-disabled true; wm dismiss-keyguard; svc power stayon true; \
+         settings put system screen_off_timeout 2147483647; ",
+    );
+    if let Some(zone) = time_zone() {
+        script += &format!("cmd alarm set-timezone {}; ", crate::adb::quote(&zone));
+    }
+    Adb::connect(config.cid, ADB_TIMEOUT)?.shell(&script)?;
+    Ok(())
+}
+
+/// Calls `report` with the app in front and the screen rotation (quarter turns) whenever they change.
+/// Android's event log drives this, so an idle guest costs nothing. Returns when Android stops
+/// or `report` returns false.
+pub fn watch_screen(cid: u32, mut report: impl FnMut(&str, u8) -> bool) -> io::Result<()> {
+    const SCRIPT: &str = "show() { dumpsys window displays | grep -oE 'mCurrentRotation=ROTATION_[0-9]+|mFocusedApp=.*' | tr '\\n' ' '; echo; }; \
+        show; logcat -b events -v raw -T 1 -s configuration_changed wm_set_resumed_activity | \
+        while read -r _; do show; done";
+    let forever = Duration::from_secs(10 * 365 * 24 * 3600);
+    let channel = Adb::connect(cid, forever)?.open(&format!("exec:{SCRIPT}"))?;
+    let mut last = (String::new(), 0);
+    for line in io::BufRead::lines(io::BufReader::new(channel)) {
+        let now = parse_screen(&line?);
+        if now != last {
+            if !report(&now.0, now.1) {
+                break;
+            }
+            last = now;
+        }
+    }
+    Ok(())
+}
+
+/// `mFocusedApp=ActivityRecord{1 u0 package/.Activity t8} mCurrentRotation=ROTATION_90`
+fn parse_screen(line: &str) -> (String, u8) {
+    let app = line
+        .split_whitespace()
+        .find_map(|w| w.split_once('/'))
+        .map_or("", |(p, _)| p);
+    let turns = line
+        .split_once("ROTATION_")
+        .and_then(|(_, r)| r.split_whitespace().next()?.parse::<u16>().ok())
+        .map_or(0, |deg| (deg / 90 % 4) as u8);
+    (app.to_owned(), turns)
+}
+
+fn time_zone() -> Option<String> {
+    let link = fs::read_link("/etc/localtime").ok()?;
+    let zone = link.to_str()?.split_once("zoneinfo/")?.1.to_owned();
+    Some(zone)
 }
 
 /// Android reserves the first network card for its simulated Wi-Fi. Giving it an ordinary
