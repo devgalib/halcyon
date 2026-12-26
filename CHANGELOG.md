@@ -7,6 +7,8 @@ Follows [Keep a Changelog](https://keepachangelog.com) and [Semantic Versioning]
 ## [0.1.1] - 2026-12-27
 
 ### Fixed
+- Phones crashed while starting when Halcyon was opened from the app menu ("Too many open files")
+- "Bluetooth keeps stopping" no longer appears; a new phone may still show it once, at its very first start
 - The Halcyon window shows the real logo, and the taskbar and app menu show it right after installing
 
 ## [0.1.0] - 2026-12-27

@@ -44,6 +44,7 @@ fn without_deleted_mark(path: std::path::PathBuf) -> std::path::PathBuf {
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     hide_own_console();
+    halcyon_vm::raise_file_limit();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match cli::run(&args) {
         Ok(()) => std::process::ExitCode::SUCCESS,

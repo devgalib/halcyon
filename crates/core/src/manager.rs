@@ -388,6 +388,11 @@ pub fn prepare_guest(config: &Config) -> io::Result<()> {
     // There is no radio, and Android would restart the crashing service forever.
     script += "[ $(settings get global bluetooth_on) = 0 ] || \
         { cmd bluetooth_manager disable; settings put global bluetooth_on 0; } >/dev/null 2>&1; ";
+    // Without a stored name and address, Android starts that service at every boot to ask for them.
+    script += "[ $(settings get secure bluetooth_address) != null ] || \
+        { settings put secure bluetooth_name Halcyon; \
+        settings put secure bluetooth_address 02:00:00:00:00:01; \
+        settings put secure bluetooth_addr_valid 1; } >/dev/null 2>&1; ";
     script += &lean_script(config.lean);
     // The PC powers the phone, so show a full battery.
     script += "cmd battery set level 100; cmd battery set status 5; ";

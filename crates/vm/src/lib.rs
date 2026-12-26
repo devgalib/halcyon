@@ -252,6 +252,20 @@ fn common_settings(spec: &VmSpec, system_slot: &str, data_slot: &str) -> Vec<(St
     .into()
 }
 
+/// Lets this program and what it starts open as many files as the system allows. Programs started
+/// from an app menu may open only 1024 at first, and a virtual machine needs more.
+pub fn raise_file_limit() {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{Resource, getrlimit, setrlimit};
+        let mut limit = getrlimit(Resource::Nofile);
+        limit.current = limit.maximum;
+        if let Err(e) = setrlimit(Resource::Nofile, limit) {
+            eprintln!("halcyon: could not raise the limit of open files: {e}");
+        }
+    }
+}
+
 /// A helper program. On Windows it gets no console window of its own.
 pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
@@ -259,4 +273,18 @@ pub fn helper(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, windows::CREATE_NO_WINDOW);
     c
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    #[test]
+    fn file_limit_goes_to_the_maximum() {
+        let mut limit = getrlimit(Resource::Nofile);
+        limit.current = limit.maximum.map(|m| m.min(512));
+        setrlimit(Resource::Nofile, limit).unwrap();
+        super::raise_file_limit();
+        assert_eq!(getrlimit(Resource::Nofile).current, limit.maximum);
+    }
 }
