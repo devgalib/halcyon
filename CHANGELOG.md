@@ -4,6 +4,8 @@ Follows [Keep a Changelog](https://keepachangelog.com) and [Semantic Versioning]
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-27
+
 ### Fixed
 - The Halcyon window shows the real logo, and the taskbar and app menu show it right after installing
 
@@ -20,5 +22,6 @@ First public version.
 - Your own Android system image (GSI)
 - Packages for Fedora, Debian and Ubuntu, other Linux, and Windows
 
-[Unreleased]: https://github.com/devgalib/halcyon/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/devgalib/halcyon/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/devgalib/halcyon/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/devgalib/halcyon/releases/tag/v0.1.0

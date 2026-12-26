@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Halcyon and Android version
-      placeholder: Halcyon 0.1.0, Android 17
+      placeholder: Halcyon 0.1.1, Android 17
     validations: { required: true }
   - type: textarea
     id: details

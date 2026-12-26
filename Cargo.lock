@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arboard",
  "bytemuck",
@@ -854,14 +854,14 @@ dependencies = [
 
 [[package]]
 name = "halcyon-bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "halcyon-core",
 ]
 
 [[package]]
 name = "halcyon-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "halcyon-images",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-display"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustix 1.1.7",
  "wayland-protocols",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "halcyon-images"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sha2",
  "windows-sys 0.61.2",
@@ -893,11 +893,11 @@ dependencies = [
 
 [[package]]
 name = "halcyon-input"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "halcyon-vm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustix 1.1.7",
  "windows-sys 0.61.2",
