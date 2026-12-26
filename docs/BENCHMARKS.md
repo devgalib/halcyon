@@ -22,6 +22,17 @@ Another first start of Android 17, in the final check with less free memory, too
 
 "Scrolling" is a list in Android's own Settings, not a game. No game was measured.
 
+## Modern look at 1080x2400 (same day, other programs compiling part of the time)
+| | Android 17 (GPU) | Android 14 (software, 720x1600) |
+|---|---|---|
+| First start with the look set up, app files already downloaded | 34 to over 75 s | 31 to 35 s |
+| Later starts | 8.1 to 13.6 s | 14 to 16 s |
+
+Twelve minutes of opening apps, scrolling and going home (107 rounds, Android 17): no crash. Memory of the virtual machine
+went from 3014 to 2570 MB, of the window from 110 to 60 MB. Scrolling stayed the same from start to end: Settings 53 to
+60 FPS apart from one stutter of 0.9 s, F-Droid's picture list 34 to 58 FPS. The empty calendar and clock had nothing to
+scroll, so they only tested opening and memory. Of the home screen's frames, 15% came late.
+
 ## QEMU path (used on Windows)
 On Linux with KVM, Android 17 needed 16.0 s to start in a new instance; under Wine 10.4 s for a later start.
 Graphics are software drawn, so expect clearly less than on Linux. Scrolling speed was not measured there,
