@@ -151,9 +151,7 @@ pub fn apply(m: &Manager, config: &Config, progress: &mut Progress) -> io::Resul
         if installed.lines().any(|l| l == format!("package:{package}")) {
             continue;
         }
-        let install = || Adb::connect(config.cid, Duration::from_secs(120))?.install(file);
-        // Android sometimes drops the connection while it is busy optimizing the app before.
-        install().or_else(|_| install())?;
+        Adb::install(config.cid, Duration::from_secs(120), file)?;
     }
     progress("Arranging the home screen", 100);
     push(config, WALLPAPER, "wallpaper")?;
@@ -174,7 +172,12 @@ pub fn apply(m: &Manager, config: &Config, progress: &mut Progress) -> io::Resul
         if sh("getprop init.svc.bootanim; getprop sys.boot_completed")
             .is_ok_and(|t| t == "stopped\n1")
         {
-            sh(&format!("settings put global halcyon_look {VERSION}"))?;
+            // Restarting this early, Android can forget the home screen, and it adds its own tiles again.
+            sh(&format!(
+                "cmd package set-home-activity --user 0 app.lawnchair/.LawnchairLauncher; input keyevent HOME; \
+                 cmd statusbar set-tiles dark,rotation,dnd,screenrecord,night; \
+                 settings put global halcyon_look {VERSION}"
+            ))?;
             return crate::manager::prepare_guest(config);
         }
     }
@@ -226,8 +229,6 @@ cmd overlay enable-exclusive --category com.android.internal.display.cutout.emul
 cmd uimode night yes >/dev/null
 settings put secure theme_customization_overlay_packages '{"android.theme.customization.system_palette":"3F6BFF","android.theme.customization.accent_color":"3F6BFF","android.theme.customization.color_source":"preset","android.theme.customization.theme_style":"VIBRANT"}'
 settings put secure icon_blacklist rotate,headset,ethernet
-settings put secure sysui_qs_tiles dark,rotation,dnd,screenrecord,night
-cmd statusbar set-tiles dark,rotation,dnd,screenrecord,night
 cmd role add-role-holder --user 0 android.app.role.BROWSER org.mozilla.fennec_fdroid
 cmd notification allow_listener app.lawnchair/com.android.launcher3.notification.NotificationListener
 cmd package set-home-activity --user 0 app.lawnchair/.LawnchairLauncher

@@ -1,4 +1,5 @@
 //! Command line interface.
+use halcyon_core::adb::Adb;
 use halcyon_core::catalog;
 use halcyon_core::config::Config;
 use halcyon_core::manager::Manager;
@@ -143,7 +144,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
         ["delete", ..] => Err(io::Error::other(
             "this erases the instance's data; add --yes to confirm",
         )),
-        ["install", name, apk] => m.patient_adb(name)?.install(Path::new(apk)),
+        ["install", name, apk] => Adb::install(
+            m.config(name)?.cid,
+            Duration::from_secs(1800),
+            Path::new(apk),
+        ),
         ["push", name, file, target] => m.patient_adb(name)?.push(Path::new(file), target),
         ["pull", name, source, file] => m.patient_adb(name)?.pull(source, Path::new(file)),
         ["screenshot", name, file] => {

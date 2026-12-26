@@ -482,7 +482,7 @@ dispatch!(WlShmPool, PoolData, |_s, r, req, d, init| match req {
     } => {
         let pool = d.map.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let fourcc = match format.into_result() {
-            // crosvm copies Android's picture, which is red-first, and still calls it blue-first.
+            // Android writes red first into a screen it declares blue-first, and crosvm repeats the claim.
             Ok(wl_shm::Format::Argb8888) => Some(FOURCC_AB24),
             Ok(wl_shm::Format::Xrgb8888) => Some(FOURCC_XB24),
             Ok(f) => Some(f as u32),

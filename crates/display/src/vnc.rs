@@ -6,8 +6,9 @@ use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
-/// DRM code of 32-bit pixels stored as blue, green, red, unused.
-pub const FOURCC_XR24: u32 = u32::from_le_bytes(*b"XR24");
+/// DRM code of 32-bit pixels stored as red, green, blue, unused.
+/// We ask QEMU for blue first, but Android writes red first into a screen it declares blue-first.
+pub const FOURCC_XB24: u32 = u32::from_le_bytes(*b"XB24");
 const RESIZED: i32 = -223;
 
 pub struct Server {
@@ -145,7 +146,7 @@ fn receive(mut r: impl Read, mut out: TcpStream, mut show: impl FnMut(Frame)) ->
             show(Frame {
                 width: w.into(),
                 height: h.into(),
-                fourcc: FOURCC_XR24,
+                fourcc: FOURCC_XB24,
                 serial,
                 pixels: Pixels::Memory(Reused(copy, give.clone())),
                 _release: Release(None),

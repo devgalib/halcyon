@@ -396,11 +396,16 @@ impl App {
 
     fn new_dialog(&self) -> Dialog {
         let config = Config {
-            image: self.images.first().cloned().unwrap_or_default(),
+            // The catalog lists the newest version first.
+            image: catalog::available()
+                .map(|v| v.id.to_owned())
+                .find(|id| self.images.contains(id))
+                .or_else(|| self.images.first().cloned())
+                .unwrap_or_default(),
             ..Config::default()
         };
         let name = (1..)
-            .map(|n| format!("android-{n}"))
+            .map(|n| format!("phone-{n}"))
             .find(|n| !self.manager.dir(n).exists())
             .unwrap_or_default();
         Dialog::New { name, config }
@@ -734,9 +739,6 @@ impl App {
                 } else {
                     Kind::Normal
                 };
-                if kind == Kind::Normal {
-                    u.g.fill(wide, wide.h, ui::HOVER);
-                }
                 if u.button(wide, "Start", kind) {
                     *act = Some(Act::Start(row.name.clone()));
                 }
@@ -933,7 +935,7 @@ impl App {
         let s = u.scale;
         u.g.fill(Rect::new(0.0, 0.0, w, h), 0.0, rgba(0x05070B, 0.62));
         let height = if matches!(d, Dialog::New { .. }) {
-            640.0
+            446.0
         } else {
             220.0
         };
@@ -980,13 +982,37 @@ impl App {
                     config.image = self.images
                         [(at + dir).rem_euclid(self.images.len() as i32) as usize]
                         .clone();
+                    // Drawing without the GPU is slow, so give it fewer pixels.
+                    let gpu = catalog::version(&config.image).is_none_or(|v| v.gpu);
+                    let s = SCREENS[usize::from(!gpu)];
+                    (config.width, config.height, config.dpi) = (s.1, s.2, s.3);
                 }
                 u.label(x, row(1.0).y + 7.0 * s, "Disk", ui::BODY, ui::DIM);
                 let dir = u.stepper(row(1.0), &format!("{} GB", config.disk_gib));
                 if dir != 0 {
                     config.disk_gib = step(&DISKS, config.disk_gib, dir);
                 }
-                settings(u, x, y + 84.0 * s, inner, config);
+                u.label(x, row(2.0).y + 7.0 * s, "Screen", ui::BODY, ui::DIM);
+                let dir = u.stepper(row(2.0), &screen_name(config));
+                if dir != 0 {
+                    step_screen(config, dir);
+                }
+                u.label(x, row(3.0).y + 7.0 * s, "Memory", ui::BODY, ui::DIM);
+                let dir = u.stepper(row(3.0), &memory_name(config.memory_mib));
+                if dir != 0 {
+                    config.memory_mib = step(&MEMORY, config.memory_mib, dir);
+                }
+                let place = Rect::new(x, row(4.0).y, inner, 34.0 * s);
+                u.label(
+                    x,
+                    place.y + 7.0 * s,
+                    "Modern look and apps",
+                    ui::BODY,
+                    ui::DIM,
+                );
+                if u.toggle(place, config.modern) {
+                    config.modern = !config.modern;
+                }
             }
             Dialog::Clone { name, .. } => {
                 u.text_field(field, name, "Name of the copy");
@@ -1043,7 +1069,7 @@ impl App {
     }
 }
 
-/// Settings shared by the details pane and the new instance dialog. Returns the y position below them.
+/// The settings in the details pane. Returns the y position below them.
 fn settings(u: &mut Ui, x: f32, mut y: f32, w: f32, c: &mut Config) -> f32 {
     let s = u.scale;
     let label_w = 104.0 * s;

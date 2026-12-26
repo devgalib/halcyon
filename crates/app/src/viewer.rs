@@ -46,6 +46,8 @@ pub enum Event {
     Frame,
     Ready(Duration),
     Message(String),
+    /// Time to take the picture for the manager window.
+    Thumb,
     /// Something that keeps the user waiting, and how far it is; `None` when it is over.
     Working(Option<(String, u32)>),
     Command(String, ipc::Stream),
@@ -404,6 +406,11 @@ fn watch_boot(manager: Manager, config: Config, proxy: EventLoopProxy<Event>) {
                 "Android runs, but without the new look: {e}"
             )));
         }
+        let later = proxy.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(6));
+            let _ = later.send_event(Event::Thumb);
+        });
         // Follow the app in front, so the right key mapping profile loads by itself.
         let _ = watch_screen(cid, |app, turns| {
             proxy.send_event(Event::App(app.to_owned(), turns)).is_ok()
@@ -574,6 +581,10 @@ impl Viewer {
                 }
                 *p = sum.map(|s| (s / (k * k)) as u8);
             }
+        }
+        // A black screen says nothing, so keep the last good picture.
+        if out.iter().step_by(41).filter(|v| **v > 24).count() < out.len() / 41 / 3 {
+            return;
         }
         let path = self.instance.spec.dir.join("thumb.png");
         let bgra = !f.red_first();
@@ -907,7 +918,7 @@ impl Viewer {
         {
             self.say(format!("Installing {name}\u{2026}"));
             self.background(move |cid| {
-                Adb::connect(cid, Duration::from_secs(120))?.install(&path)?;
+                Adb::install(cid, Duration::from_secs(120), &path)?;
                 Ok(format!("{name} installed"))
             });
         } else if path.is_file() {
@@ -1651,6 +1662,7 @@ impl ApplicationHandler<Event> for Viewer {
                 self.redraw();
             }
             Event::Message(m) => self.say(m),
+            Event::Thumb => self.save_thumb(),
             Event::Working(w) => {
                 self.working = w;
                 self.redraw();

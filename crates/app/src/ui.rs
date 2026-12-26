@@ -108,7 +108,7 @@ impl Ui<'_> {
         let hot = self.hover(r);
         let held = hot && self.i.down && r.contains(self.i.origin);
         let (mut fill, color) = match kind {
-            Kind::Normal => (CARD, TEXT),
+            Kind::Normal => (HOVER, TEXT),
             Kind::Primary => (ACCENT, ON_ACCENT),
             Kind::Danger => (rgba(0xFF7B78, 0.12), DANGER),
             Kind::Quiet => (rgba(0, 0.0), DIM),
@@ -116,6 +116,7 @@ impl Ui<'_> {
         if hot {
             fill = match kind {
                 Kind::Danger => rgba(0xFF7B78, 0.24),
+                Kind::Normal => rgb(0x2D374D),
                 _ => HOVER,
             };
         }

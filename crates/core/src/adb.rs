@@ -1,6 +1,7 @@
 //! Small adb client that talks straight to adbd inside the guest, without the adb program.
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 const CNXN: u32 = u32::from_le_bytes(*b"CNXN");
@@ -175,27 +176,33 @@ impl Adb {
         Ok(out)
     }
 
-    /// Installs an APK by streaming it, so no temporary copy is needed in the guest.
-    pub fn install(self, apk: &Path) -> io::Result<()> {
-        let mut file = std::fs::File::open(apk)?;
-        let size = file.metadata()?.len();
+    /// Installs an APK. It is copied first: Android 14 can hang forever when a large one is streamed.
+    pub fn install(cid: u32, timeout: Duration, apk: &Path) -> io::Result<()> {
         let mut magic = [0u8; 4];
-        file.read_exact(&mut magic)
-            .map_err(|_| bad("this file is not an APK"))?;
-        if &magic != b"PK\x03\x04" {
+        let read = std::fs::File::open(apk)?.read_exact(&mut magic);
+        if read.is_err() || &magic != b"PK\x03\x04" {
             return Err(bad("this file is not an APK"));
         }
-        let mut c = self.open(&format!("exec:cmd package install -r -S {size}"))?;
-        c.write_all(&magic)?;
-        io::copy(&mut file, &mut c)?;
-        let mut reply = String::new();
-        c.read_to_string(&mut reply)?;
-        if reply.contains("Success") {
+        // Several installations may run at once.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let copy = format!(
+            "/data/local/tmp/halcyon-{}-{}.apk",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let sent = Self::connect(cid, timeout)?.push(apk, &copy);
+        let out = Self::connect(cid, timeout)?.shell(&if sent.is_ok() {
+            format!("pm install -r {copy} 2>&1; rm -f {copy}")
+        } else {
+            format!("rm -f {copy}")
+        })?;
+        sent?;
+        if out.text().contains("Success") {
             Ok(())
         } else {
             Err(io::Error::other(format!(
                 "Android rejected the app: {}",
-                reply.trim()
+                out.text()
             )))
         }
     }
