@@ -815,6 +815,11 @@ impl Viewer {
                 std::thread::sleep(Duration::from_millis(30));
                 self.finger(POINTER_SLOT, None);
             }
+            ["touch", x, y] => {
+                let at = (number(x)?, number(y)?);
+                self.finger(POINTER_SLOT, Some(at));
+            }
+            ["release"] => self.finger(POINTER_SLOT, None),
             ["key", name, state] => self.key_named(name, state == "down"),
             ["shot", path] => {
                 self.shot = Some(path.into());

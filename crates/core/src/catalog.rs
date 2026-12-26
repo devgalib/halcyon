@@ -61,6 +61,47 @@ pub const TOOLS: Download = Download {
     sha256: "d8e5dfa563ff838e4ab42240f79dd20d3bb3a6740be9b3e8dded56f91aca4d51",
 };
 
+/// The part of the package that is used. The rest, over a gigabyte, is for other kinds of machines.
+const TOOL_PROGRAMS: [&str; 2] = ["bin/x86_64-linux-gnu/crosvm", "bin/secure_env"];
+const TOOL_LIBRARIES: [&str; 36] = [
+    "libbase.so",
+    "libcap.so",
+    "libcppbor.so",
+    "libcppcose_rkp.so",
+    "libcrypto-host.so",
+    "libc++.so",
+    "libcutils.so",
+    "libcuttlefish_command_util.so",
+    "libcuttlefish_fs.so",
+    "libcuttlefish_kernel_log_monitor_utils.so",
+    "libcuttlefish_run_cvd_proto.so",
+    "libcuttlefish_security.so",
+    "libcuttlefish_transport.so",
+    "libcuttlefish_utils_environment.so",
+    "libcuttlefish_utils_result.so",
+    "libcuttlefish_utils.so",
+    "libfruit.so",
+    "libgatekeeper.so",
+    "libjsoncpp.so",
+    "libkeymaster_messages.so",
+    "libkeymaster_portable.so",
+    "libkmr_cf_ffi.so",
+    "liblog.so",
+    "libminijail.so",
+    "libprotobuf-cpp-full-6.33.5-absl20260526.so",
+    "libpuresoftkeymasterdevice_host.so",
+    "libsoft_attestation_cert.so",
+    "libwayland_client.so",
+    "libweaver_cf_ffi.so",
+    "libz-host.so",
+    "tpm2-tss2-esys.so",
+    "tpm2-tss2-mu.so",
+    "tpm2-tss2-rc.so",
+    "tpm2-tss2-sys.so",
+    "tpm2-tss2-tcti.so",
+    "tpm2-tss2-util.so",
+];
+
 /// Room for the unpacked files, the finished image and some reserve.
 const WORK_SPACE: u64 = 5 << 30;
 
@@ -138,6 +179,14 @@ pub fn free_space(_: &Path) -> io::Result<u64> {
 }
 
 /// Downloads with `curl`, which Linux and Windows 10 and later provide. Resumes a partial file.
+/// `HALCYON_MIRROR` replaces the server, for company networks and tests. The checksum still applies.
+fn address(d: &Download) -> String {
+    match std::env::var("HALCYON_MIRROR") {
+        Ok(base) if !base.is_empty() => format!("{}/{}", base.trim_end_matches('/'), d.file),
+        _ => d.url.into(),
+    }
+}
+
 fn download(d: &Download, dir: &Path, progress: &mut Progress) -> io::Result<PathBuf> {
     let done = dir.join(d.file);
     if done.is_file() {
@@ -157,7 +206,7 @@ fn download(d: &Download, dir: &Path, progress: &mut Progress) -> io::Result<Pat
             "--output",
         ])
         .arg(&part)
-        .arg(d.url)
+        .arg(address(d))
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -310,10 +359,10 @@ pub fn install_tools(m: &Manager, package: &Path, progress: &mut Progress) -> io
         let mut e = e?;
         let path = e.path()?.into_owned();
         let path = path.strip_prefix("./").unwrap_or(&path).to_owned();
-        if path.starts_with("bin/x86_64-linux-gnu")
-            || path == Path::new("bin/secure_env")
-            || path.starts_with("lib64")
-            || path.starts_with("etc/openwrt")
+        if TOOL_PROGRAMS.iter().any(|p| path == Path::new(p))
+            || path
+                .strip_prefix("lib64")
+                .is_ok_and(|p| TOOL_LIBRARIES.iter().any(|l| p == Path::new(l)))
         {
             if !progress("Unpacking tools", 0) {
                 return Err(fail("cancelled"));
@@ -321,7 +370,7 @@ pub fn install_tools(m: &Manager, package: &Path, progress: &mut Progress) -> io
             e.unpack_in(&partial.0)?;
         }
     }
-    if !partial.0.join("bin/x86_64-linux-gnu/crosvm").is_file() {
+    if !partial.0.join(TOOL_PROGRAMS[0]).is_file() {
         return Err(fail("this package does not contain crosvm"));
     }
     fs::rename(&partial.0, out)

@@ -1013,6 +1013,7 @@ fn settings(u: &mut Ui, x: f32, mut y: f32, w: f32, c: &mut Config) -> f32 {
         ("Shared clipboard", &mut c.clipboard),
         ("Eco in background", &mut c.eco),
         ("GPU graphics", &mut c.gpu),
+        ("Lean Android", &mut c.lean),
     ] {
         u.label(x, y + 6.0 * s, label, ui::BODY, ui::DIM);
         if u.toggle(Rect::new(x, y, w, 32.0 * s), *v) {

@@ -145,9 +145,9 @@ pub fn run(args: &[String]) -> io::Result<()> {
         ["delete", ..] => Err(io::Error::other(
             "this erases the instance's data; add --yes to confirm",
         )),
-        ["install", name, apk] => m.adb(name)?.install(Path::new(apk)),
-        ["push", name, file, target] => m.adb(name)?.push(Path::new(file), target),
-        ["pull", name, source, file] => m.adb(name)?.pull(source, Path::new(file)),
+        ["install", name, apk] => m.patient_adb(name)?.install(Path::new(apk)),
+        ["push", name, file, target] => m.patient_adb(name)?.push(Path::new(file), target),
+        ["pull", name, source, file] => m.patient_adb(name)?.pull(source, Path::new(file)),
         ["screenshot", name, file] => {
             let png = m.adb(name)?.exec("screencap -p")?;
             if !png.starts_with(b"\x89PNG") {
@@ -156,7 +156,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             std::fs::write(file, png)
         }
         ["shell", name, ref command @ ..] if !command.is_empty() => {
-            let out = m.adb(name)?.shell(&command.join(" "))?;
+            let out = m.patient_adb(name)?.shell(&command.join(" "))?;
             io::stdout().write_all(&out.stdout)?;
             io::stderr().write_all(&out.stderr)?;
             if out.code != 0 {

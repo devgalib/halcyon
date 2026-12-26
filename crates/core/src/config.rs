@@ -19,6 +19,8 @@ pub struct Config {
     pub clipboard: bool,
     /// Saves processor time and memory while the window is in the background.
     pub eco: bool,
+    /// Switches off Android parts that only make sense on a real phone.
+    pub lean: bool,
     /// Draw with the PC's graphics card. Off is slower but works on every PC.
     pub gpu: bool,
     pub debug_log: bool,
@@ -41,6 +43,7 @@ impl Default for Config {
             audio: true,
             clipboard: true,
             eco: true,
+            lean: true,
             gpu: true,
             debug_log: false,
             cid: 0,
@@ -64,6 +67,7 @@ impl Config {
             ("audio", self.audio.to_string()),
             ("clipboard", self.clipboard.to_string()),
             ("eco", self.eco.to_string()),
+            ("lean", self.lean.to_string()),
             ("gpu", self.gpu.to_string()),
             ("debug_log", self.debug_log.to_string()),
             ("cid", self.cid.to_string()),
@@ -101,6 +105,7 @@ impl Config {
             "audio" => self.audio = flag()?,
             "clipboard" => self.clipboard = flag()?,
             "eco" => self.eco = flag()?,
+            "lean" => self.lean = flag()?,
             "gpu" => self.gpu = flag()?,
             "debug_log" => self.debug_log = flag()?,
             "cid" => self.cid = number(3, u32::MAX - 1)?,

@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 const KEYS: &str = "secure";
 const FIRST_CID: u32 = 1000;
 const ADB_TIMEOUT: Duration = Duration::from_secs(10);
+/// For work that may stay silent for long, such as installing a large app.
+const PATIENT: Duration = Duration::from_secs(1800);
 
 /// Folder layout: `base/<image>`, `tools/crosvm` and `instances/<name>`.
 #[derive(Clone)]
@@ -262,6 +264,11 @@ impl Manager {
     }
 
     /// Connects to Android in a running instance.
+    /// For commands of the user, which may take their time.
+    pub fn patient_adb(&self, name: &str) -> io::Result<Adb> {
+        Adb::connect(self.config(name)?.cid, PATIENT)
+    }
+
     pub fn adb(&self, name: &str) -> io::Result<Adb> {
         Adb::connect(self.config(name)?.cid, ADB_TIMEOUT)
     }
@@ -342,6 +349,28 @@ pub fn boot_completed(cid: u32) -> bool {
         .is_ok_and(|o| o.text() == "1")
 }
 
+/// Parts that a lean Android goes without: radio hardware we don't have, device management, ads and test tools.
+const PHONE_ONLY: &str = "com.android.nfc com.android.cellbroadcastreceiver \
+    com.android.cellbroadcastreceiver.module com.android.cellbroadcastservice \
+    com.android.imsserviceentitlement com.android.messaging com.android.healthconnect.controller \
+    com.android.managedprovisioning com.android.adservices.api com.android.devicediagnostics \
+    com.android.traceur com.android.ondevicepersonalization.services com.android.federatedcompute.services \
+    com.android.bips com.android.printspooler com.android.dreams.basic com.android.se com.android.stk";
+
+/// Applies the lean setting when it differs from what this instance has. Reversible at any time.
+fn lean_script(on: bool) -> String {
+    let (want, action) = if on {
+        (1, "disable-user --user 0")
+    } else {
+        (0, "enable --user 0")
+    };
+    format!(
+        "have=$(settings get global halcyon_lean); [ \"${{have#null}}\" = {want} ] || \
+         {{ [ \"$have{want}\" = null0 ] || for p in {PHONE_ONLY}; do pm {action} $p; done; \
+         settings put global halcyon_lean {want}; }} >/dev/null 2>&1; "
+    )
+}
+
 /// Settings applied after each start: network, no lock screen, screen always on, host time zone.
 pub fn prepare_guest(config: &Config) -> io::Result<()> {
     if config.network {
@@ -352,10 +381,14 @@ pub fn prepare_guest(config: &Config) -> io::Result<()> {
          locksettings set-disabled true; wm dismiss-keyguard; svc power stayon true; \
          settings put system screen_off_timeout 2147483647; ",
     );
+    // There is no radio, and Android would restart the crashing service forever.
+    script += "[ $(settings get global bluetooth_on) = 0 ] || \
+        { cmd bluetooth_manager disable; settings put global bluetooth_on 0; } >/dev/null 2>&1; ";
+    script += &lean_script(config.lean);
     if let Some(zone) = time_zone() {
         script += &format!("cmd alarm set-timezone {}; ", crate::adb::quote(&zone));
     }
-    Adb::connect(config.cid, ADB_TIMEOUT)?.shell(&script)?;
+    Adb::connect(config.cid, Duration::from_secs(60))?.shell(&script)?;
     Ok(())
 }
 

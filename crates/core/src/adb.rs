@@ -44,9 +44,15 @@ impl Adb {
     #[cfg(target_os = "linux")]
     pub fn connect(cid: u32, timeout: Duration) -> io::Result<Self> {
         let s = vsock::VsockStream::connect_with_cid_port(cid, ADB_PORT)?;
-        s.set_read_timeout(Some(timeout))?;
-        s.set_write_timeout(Some(timeout))?;
-        Self::handshake(Box::new(s))
+        let limit = |t: Duration| {
+            s.set_read_timeout(Some(t))
+                .and(s.set_write_timeout(Some(t)))
+        };
+        // A frozen Android should be noticed soon, whatever the command.
+        limit(timeout.min(Duration::from_secs(10)))?;
+        let adb = Self::handshake(Box::new(s.try_clone()?))?;
+        limit(timeout)?;
+        Ok(adb)
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -55,9 +61,14 @@ impl Adb {
         let port = u16::try_from(port).unwrap_or(ADB_PORT as u16);
         let s = std::net::TcpStream::connect(("127.0.0.1", port))?;
         s.set_nodelay(true)?;
-        s.set_read_timeout(Some(timeout))?;
-        s.set_write_timeout(Some(timeout))?;
-        Self::handshake(Box::new(s))
+        let limit = |t: Duration| {
+            s.set_read_timeout(Some(t))
+                .and(s.set_write_timeout(Some(t)))
+        };
+        limit(timeout.min(Duration::from_secs(10)))?;
+        let adb = Self::handshake(Box::new(s.try_clone()?))?;
+        limit(timeout)?;
+        Ok(adb)
     }
 
     pub fn handshake(io: Box<dyn Stream>) -> io::Result<Self> {
@@ -88,7 +99,12 @@ impl Adb {
 
     fn recv(&mut self) -> io::Result<(u32, u32, u32, Vec<u8>)> {
         let mut h = [0u8; 24];
-        self.io.read_exact(&mut h)?;
+        self.io.read_exact(&mut h).map_err(|e| match e.kind() {
+            io::ErrorKind::WouldBlock => {
+                io::Error::new(io::ErrorKind::TimedOut, "Android did not answer in time")
+            }
+            _ => e,
+        })?;
         let f = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
         let (cmd, len) = (f(0), f(12));
         if f(20) != !cmd || len > MAX_DATA {

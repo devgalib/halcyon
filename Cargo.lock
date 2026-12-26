@@ -851,6 +851,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "halcyon-bench"
+version = "0.1.0"
+dependencies = [
+ "halcyon-core",
+]
+
+[[package]]
 name = "halcyon-core"
 version = "0.1.0"
 dependencies = [

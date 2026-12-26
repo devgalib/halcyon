@@ -7,6 +7,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use wayland_protocols::wp::linux_dmabuf::zv1::server::{
     zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::{self, ZwpLinuxDmabufV1},
@@ -167,7 +168,15 @@ impl Server {
         if !formats.is_empty() {
             dh.create_global::<State, ZwpLinuxDmabufV1, _>(3, ());
         }
-        let socket = ListeningSocket::bind_absolute(path.to_owned()).map_err(io::Error::other)?;
+        // After a quick restart, the previous window may still be closing.
+        let end = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match ListeningSocket::bind_absolute(path.to_owned()) {
+                Ok(s) => break s,
+                Err(e) if Instant::now() > end => return Err(io::Error::other(e)),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        };
         let latest = Arc::new(Latest::default());
         let stop = Arc::new(AtomicBool::new(false));
         let mut state = State {
