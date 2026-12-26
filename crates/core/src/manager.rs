@@ -242,6 +242,8 @@ impl Manager {
             ("androidboot.setupwizard_mode", "DISABLED"),
             ("androidboot.adb.enabled", "1"),
             ("androidboot.enable_bootanimation", "1"),
+            // A console that does not exist: nobody reads it, and Android warns about an open one.
+            ("androidboot.console", "none"),
         ]
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .into();
@@ -382,6 +384,8 @@ pub fn prepare_guest(config: &Config) -> io::Result<()> {
     script += "[ $(settings get global bluetooth_on) = 0 ] || \
         { cmd bluetooth_manager disable; settings put global bluetooth_on 0; } >/dev/null 2>&1; ";
     script += &lean_script(config.lean);
+    // The PC powers the phone, so show a full battery.
+    script += "cmd battery set level 100; cmd battery set status 5; ";
     if let Some(zone) = time_zone() {
         script += &format!("cmd alarm set-timezone {}; ", crate::adb::quote(&zone));
     }

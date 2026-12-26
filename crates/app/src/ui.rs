@@ -1,17 +1,19 @@
 //! Small immediate-mode widget set. Widgets draw themselves and report clicks in the same call.
 use crate::gfx::{Color, Font, Gfx, Rect, rgb, rgba};
 
-pub const BG: Color = rgb(0x0F1218);
-pub const PANEL: Color = rgb(0x171B24);
-pub const CARD: Color = rgb(0x1E2430);
-pub const HOVER: Color = rgb(0x2A3242);
+pub const BG: Color = rgb(0x0B0E15);
+pub const PANEL: Color = rgb(0x10141E);
+pub const CARD: Color = rgb(0x171C29);
+pub const HOVER: Color = rgb(0x222A3B);
 pub const LINE: Color = rgba(0xFFFFFF, 0.07);
-pub const TEXT: Color = rgb(0xE8ECF4);
-pub const DIM: Color = rgb(0x8E99AD);
-pub const ACCENT: Color = rgb(0x4FC3A1);
-pub const ON_ACCENT: Color = rgb(0x06231B);
-pub const DANGER: Color = rgb(0xE5645F);
-pub const WARN: Color = rgb(0xE8B45A);
+pub const TEXT: Color = rgb(0xEEF1F8);
+pub const DIM: Color = rgb(0x8F9AB2);
+pub const ACCENT: Color = rgb(0x66DCC0);
+/// The other end of the brand gradient.
+pub const ACCENT_2: Color = rgb(0x5B8CFF);
+pub const ON_ACCENT: Color = rgb(0x061018);
+pub const DANGER: Color = rgb(0xFF7B78);
+pub const WARN: Color = rgb(0xF2C063);
 
 pub const BODY: Font = Font {
     px: 15,
@@ -22,7 +24,8 @@ pub const SMALL: Font = Font {
     px: 13,
     bold: false,
 };
-pub const TITLE: Font = Font { px: 24, bold: true };
+pub const TITLE: Font = Font { px: 26, bold: true };
+pub const HEAD: Font = Font { px: 18, bold: true };
 
 /// Input since the last frame, in physical pixels.
 #[derive(Default)]
@@ -107,21 +110,32 @@ impl Ui<'_> {
         let (mut fill, color) = match kind {
             Kind::Normal => (CARD, TEXT),
             Kind::Primary => (ACCENT, ON_ACCENT),
-            Kind::Danger => (rgba(0xE5645F, 0.16), DANGER),
+            Kind::Danger => (rgba(0xFF7B78, 0.12), DANGER),
             Kind::Quiet => (rgba(0, 0.0), DIM),
         };
         if hot {
             fill = match kind {
-                Kind::Primary => rgb(0x68D6B6),
-                Kind::Danger => rgba(0xE5645F, 0.28),
+                Kind::Danger => rgba(0xFF7B78, 0.24),
                 _ => HOVER,
             };
         }
         if held {
             fill[3] *= 0.75;
         }
-        let radius = 8.0 * self.scale;
-        self.g.fill(r, radius, fill);
+        let radius = r.h / 2.0;
+        if kind == Kind::Primary {
+            if hot {
+                self.g
+                    .shadow(r, radius, 14.0 * self.scale, rgba(0x66DCC0, 0.45));
+            }
+            let mut ends = [ACCENT, ACCENT_2];
+            if held {
+                ends.iter_mut().for_each(|c| c[3] = 0.8);
+            }
+            self.g.gradient(r, radius, ends[0], ends[1]);
+        } else {
+            self.g.fill(r, radius, fill);
+        }
         let f = self.font(STRONG);
         self.g.text_centered(
             r,
@@ -136,17 +150,44 @@ impl Ui<'_> {
         self.clicked(r)
     }
 
+    /// Round button that shows only an icon.
+    pub fn icon_button(&mut self, r: Rect, icon: &'static str, on: bool) -> bool {
+        let hot = self.hover(r);
+        let held = hot && self.i.down && r.contains(self.i.origin);
+        let radius = 12.0 * self.scale;
+        let size = 22.0 * self.scale;
+        if on {
+            self.g.gradient(r, radius, ACCENT, ACCENT_2);
+        } else if hot {
+            self.g.fill(r, radius, if held { CARD } else { HOVER });
+        }
+        let color = match (on, hot) {
+            (true, _) => ON_ACCENT,
+            (_, true) => TEXT,
+            _ => DIM,
+        };
+        self.g.icon(r, icon, size, color);
+        self.clicked(r)
+    }
+
+    /// Progress from 0 to 1.
+    pub fn progress(&mut self, r: Rect, part: f32) {
+        self.g.fill(r, r.h, HOVER);
+        let w = (r.w * part.clamp(0.0, 1.0)).max(r.h);
+        self.g.gradient(Rect { w, ..r }, r.h, ACCENT, ACCENT_2);
+    }
+
     /// Number with minus and plus buttons. Returns the change direction.
     pub fn stepper(&mut self, r: Rect, value: &str) -> i32 {
-        self.g.fill(r, 8.0 * self.scale, PANEL);
+        self.g.fill(r, 12.0 * self.scale, BG);
         let side = Rect::new(r.x, r.y, r.h, r.h);
-        let minus = self.button(side, "\u{2212}", Kind::Quiet);
+        let minus = self.button(side, "\u{2039}", Kind::Quiet);
         let plus = self.button(
             Rect {
                 x: r.x + r.w - r.h,
                 ..side
             },
-            "+",
+            "\u{203a}",
             Kind::Quiet,
         );
         let f = self.font(BODY);
@@ -161,7 +202,11 @@ impl Ui<'_> {
             44.0 * self.scale,
             24.0 * self.scale,
         );
-        self.g.fill(track, track.h, if on { ACCENT } else { HOVER });
+        if on {
+            self.g.gradient(track, track.h, ACCENT, ACCENT_2);
+        } else {
+            self.g.fill(track, track.h, HOVER);
+        }
         let d = track.h - 6.0 * self.scale;
         let x = if on {
             track.x + track.w - d - 3.0 * self.scale
@@ -184,8 +229,8 @@ impl Ui<'_> {
         if self.i.backspace {
             value.pop();
         }
-        self.g.fill(r, 8.0 * self.scale, PANEL);
-        self.g.outline(r, 8.0 * self.scale, 1.5, ACCENT);
+        self.g.fill(r, 12.0 * self.scale, BG);
+        self.g.outline(r, 12.0 * self.scale, 1.5, ACCENT);
         let f = self.font(BODY);
         let (x, y) = (
             r.x + 12.0 * self.scale,

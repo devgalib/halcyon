@@ -1,6 +1,7 @@
 //! Window for one running instance: screen, input, tools and overlay.
 use crate::audio::Audio;
 use crate::gfx::{Gfx, Rect, rgb, rgba, unrotate, write_png};
+use crate::icons;
 use crate::keys;
 use crate::ui::{self, Input, Kind, Ui};
 use halcyon_core::adb::Adb;
@@ -34,13 +35,19 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 const POINTER_SLOT: usize = 0;
-const BAR: f32 = 84.0;
-const CLEAR: [f32; 4] = rgb(0x0A0C10);
+const BAR: f32 = 60.0;
+/// Space around the phone for its frame.
+const EDGE: f32 = 14.0;
+const CLEAR: [f32; 4] = ui::BG;
+/// Width of the small picture that the manager window shows.
+const THUMB: usize = 270;
 
 pub enum Event {
     Frame,
     Ready(Duration),
     Message(String),
+    /// Something that keeps the user waiting, and how far it is; `None` when it is over.
+    Working(Option<(String, u32)>),
     Command(String, ipc::Stream),
     /// Package in front and Android's rotation in quarter turns.
     App(String, u8),
@@ -226,6 +233,7 @@ struct Viewer {
     audio: Option<Audio>,
     ready: bool,
     message: Option<(String, Instant)>,
+    working: Option<(String, u32)>,
     macro_start: Option<Instant>,
     recorded: Macro,
     player: Option<(Player, Instant)>,
@@ -314,7 +322,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
         .flatten();
     #[cfg(not(unix))]
     let audio = None;
-    watch_boot(config.clone(), proxy.clone());
+    watch_boot(manager.clone(), config.clone(), proxy.clone());
     listen(&app_path, proxy.clone(), Event::Command).map_err(text)?;
 
     let power = halcyon_core::power::manage(&config, instance.vm.control());
@@ -346,6 +354,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
         audio,
         ready: false,
         message: None,
+        working: None,
         macro_start: None,
         recorded: Macro::default(),
         player: None,
@@ -365,7 +374,7 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn watch_boot(config: Config, proxy: EventLoopProxy<Event>) {
+fn watch_boot(manager: Manager, config: Config, proxy: EventLoopProxy<Event>) {
     let cid = config.cid;
     std::thread::spawn(move || {
         let start = Instant::now();
@@ -383,6 +392,17 @@ fn watch_boot(config: Config, proxy: EventLoopProxy<Event>) {
         }
         if let Err(e) = prepare_guest(&config) {
             let _ = proxy.send_event(Event::Message(e.to_string()));
+        }
+        let mut report = |step: &str, percent: u32| {
+            let state = Some((step.to_owned(), percent));
+            proxy.send_event(Event::Working(state)).is_ok()
+        };
+        let look = halcyon_core::look::apply(&manager, &config, &mut report);
+        let _ = proxy.send_event(Event::Working(None));
+        if let Err(e) = look {
+            let _ = proxy.send_event(Event::Message(format!(
+                "Android runs, but without the new look: {e}"
+            )));
         }
         // Follow the app in front, so the right key mapping profile loads by itself.
         let _ = watch_screen(cid, |app, turns| {
@@ -529,6 +549,43 @@ impl Viewer {
         });
     }
 
+    /// Leaves a small picture of the screen for the manager window.
+    fn save_thumb(&self) {
+        if !self.ready || self.working.is_some() {
+            return;
+        }
+        let Some(f) = self.latest.get() else { return };
+        let Some((bytes, stride)) = f.bytes() else {
+            return;
+        };
+        let (w, h) = (f.width as usize, f.height as usize);
+        let k = (w.min(h) / THUMB).max(1);
+        let (tw, th) = (w / k, h / k);
+        let mut out = vec![0u8; tw * th * 4];
+        for (y, row) in out.chunks_exact_mut(tw * 4).enumerate() {
+            for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut sum = [0usize; 4];
+                for line in bytes[y * k * stride..].chunks(stride).take(k) {
+                    for px in line[x * k * 4..(x + 1) * k * 4].as_chunks::<4>().0 {
+                        for (s, v) in sum.iter_mut().zip(px) {
+                            *s += usize::from(*v);
+                        }
+                    }
+                }
+                *p = sum.map(|s| (s / (k * k)) as u8);
+            }
+        }
+        let path = self.instance.spec.dir.join("thumb.png");
+        let bgra = !f.red_first();
+        std::thread::spawn(move || {
+            // Written aside first, so that the manager never reads half a file.
+            let part = path.with_extension("part");
+            if write_png(&part, tw as u32, th as u32, &out, tw * 4, bgra).is_ok() {
+                let _ = std::fs::rename(part, path);
+            }
+        });
+    }
+
     fn toggle_recording(&mut self) {
         if self.recording.is_some() {
             self.stop_recording();
@@ -546,8 +603,12 @@ impl Viewer {
     fn start_recording(&self) -> io::Result<Recording> {
         let path = self.output_dir("recordings")?.join(self.stamp("webm"));
         let c = &self.instance.config;
+        let pixels = match self.latest.get() {
+            Some(f) if f.red_first() => "rgb0",
+            _ => "bgr0",
+        };
         let mut child = halcyon_vm::helper("ffmpeg")
-            .args(["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr0"])
+            .args(["-loglevel", "error", "-f", "rawvideo", "-pix_fmt", pixels])
             .args([
                 "-s",
                 &format!("{}x{}", c.width, c.height),
@@ -627,14 +688,15 @@ impl Viewer {
         }
         let (gw, gh) = self.guest_size();
         let (mut lw, mut lh) = (f64::from(gw), f64::from(gh));
+        let (side, edge) = (f64::from(BAR + 2.0 * EDGE), f64::from(2.0 * EDGE));
         if let Some(m) = w.current_monitor() {
             let s = m.size().to_logical::<f64>(m.scale_factor());
-            let k = (s.width * 0.85 / (lw + f64::from(BAR)))
-                .min(s.height * 0.85 / lh)
+            let k = ((s.width * 0.9 - side) / lw)
+                .min((s.height * 0.86 - edge) / lh)
                 .min(1.0);
             (lw, lh) = (lw * k, lh * k);
         }
-        let _ = w.request_inner_size(LogicalSize::new(lw + f64::from(BAR), lh));
+        let _ = w.request_inner_size(LogicalSize::new(lw + side, lh + edge));
     }
 
     /// Guest size as displayed, after rotation.
@@ -1178,7 +1240,10 @@ impl Viewer {
         let (w, h) = (g.size.0 as f32, g.size.1 as f32);
         let bar = if self.fullscreen { 0.0 } else { BAR * scale };
         let (gw, gh) = self.guest_size();
-        let k = ((w - bar) / gw as f32).min(h / gh as f32);
+        let edge = if self.fullscreen { 0.0 } else { EDGE * scale };
+        let k = ((w - bar - 2.0 * edge) / gw as f32)
+            .min((h - 2.0 * edge) / gh as f32)
+            .max(0.01);
         let (sw, sh) = ((gw as f32 * k).round(), (gh as f32 * k).round());
         self.screen = Rect::new(
             ((w - bar - sw) / 2.0).round(),
@@ -1200,17 +1265,21 @@ impl Viewer {
                 scale,
                 enabled: true,
             };
-            if frame.is_none() || !self.ready {
-                let r = self.screen;
-                u.g.fill(
-                    r,
-                    0.0,
-                    rgba(0x0F1218, if frame.is_none() { 1.0 } else { 0.0 }),
-                );
-                if frame.is_none() {
-                    let f = u.font(ui::TITLE);
-                    u.g.text_centered(r, "Starting Android\u{2026}", f, ui::TEXT);
-                }
+            let screen = self.screen;
+            let radius = if self.fullscreen {
+                0.0
+            } else {
+                screen.w.min(screen.h) * 0.075
+            };
+            if !self.fullscreen {
+                draw_frame(&mut u, screen, radius);
+            }
+            if let Some((step, percent)) = &self.working {
+                draw_waiting(&mut u, screen, radius, step, Some(*percent));
+            } else if frame.is_some() {
+                u.g.guest(screen, self.turns, radius);
+            } else {
+                draw_waiting(&mut u, screen, radius, "Starting Android", None);
             }
             if let Some(e) = &self.editor {
                 draw_editor(&mut u, e, self.screen, self.turns, &mut tool);
@@ -1242,16 +1311,16 @@ impl Viewer {
                     tw + 32.0 * scale,
                     40.0 * scale,
                 );
-                u.g.fill(r, 10.0 * scale, rgba(0x1E2430, 0.96));
+                u.g.shadow(r, 20.0 * scale, 16.0 * scale, rgba(0, 0.5));
+                u.g.fill(r, 20.0 * scale, rgba(0x222A3B, 0.97));
                 u.g.text_centered(r, text, f, ui::TEXT);
             }
             self.input = input;
         }
         self.input.end_frame();
         let shot = self.shot.take();
-        let place = frame.is_some().then_some((self.screen, self.turns));
         window.pre_present_notify();
-        if let Err(e) = g.present(CLEAR, place, shot.as_deref()) {
+        if let Err(e) = g.present(CLEAR, shot.as_deref()) {
             eprintln!("could not save the window picture: {e}");
         }
         self.gfx = Some(g);
@@ -1293,60 +1362,142 @@ fn rotate(turns: u8, p: (f32, f32)) -> (f32, f32) {
     unrotate((4 - (turns & 3)) & 3, p)
 }
 
-fn draw_bar(u: &mut Ui, r: Rect, v: &Viewer, clicked: &mut Option<&'static str>) {
-    u.g.fill(r, 0.0, ui::PANEL);
+/// The body of the phone around the screen.
+fn draw_frame(u: &mut Ui, screen: Rect, radius: f32) {
     let s = u.scale;
-    let recording = if v.recording.is_some() {
-        "Stop"
-    } else {
-        "Record"
+    let around = |by: f32| {
+        let by = by * s;
+        (
+            Rect::new(
+                screen.x - by,
+                screen.y - by,
+                screen.w + 2.0 * by,
+                screen.h + 2.0 * by,
+            ),
+            radius + by,
+        )
     };
-    let macro_label = if v.macro_start.is_some() {
-        "End macro"
-    } else {
-        "Macro"
-    };
-    let items = [
-        ("Back", "back"),
-        ("Home", "home"),
-        ("Apps", "recents"),
-        ("", ""),
-        ("Vol +", "volume-up"),
-        ("Vol \u{2212}", "volume-down"),
-        ("Rotate", "rotate"),
-        ("Full", "fullscreen"),
-        ("", ""),
-        ("Photo", "screenshot"),
-        (recording, "record"),
-        ("Paste", "paste"),
-        ("Files", "files"),
-        ("", ""),
-        (if v.editor.is_some() { "Save" } else { "Keys" }, "keys"),
-        (macro_label, "macro"),
-        ("Play", "play"),
-        ("Stats", "stats"),
+    let (metal, r) = around(7.0);
+    u.g.gradient(metal, r, rgb(0x59637A), rgb(0x2A3040));
+    let (body, r) = around(5.5);
+    u.g.fill(body, r, rgb(0x05070B));
+}
+
+/// Covers the screen while the user has to wait.
+fn draw_waiting(u: &mut Ui, r: Rect, radius: f32, text: &str, percent: Option<u32>) {
+    let s = u.scale;
+    u.g.gradient(r, radius, rgb(0x101A2C), rgb(0x0B0E15));
+    let size = 72.0 * s;
+    let logo = Rect::new(
+        r.x + (r.w - size) / 2.0,
+        r.y + r.h * 0.38 - size / 2.0,
+        size,
+        size,
+    );
+    u.g.shadow(logo, 22.0 * s, 40.0 * s, rgba(0x5B8CFF, 0.35));
+    u.g.gradient(logo, 22.0 * s, ui::ACCENT, ui::ACCENT_2);
+    u.g.icon(logo, icons::ANDROID, 42.0 * s, ui::ON_ACCENT);
+    let line = Rect::new(r.x, logo.y + size + 26.0 * s, r.w, 28.0 * s);
+    let f = u.font(ui::HEAD);
+    u.g.text_centered(line, text, f, ui::TEXT);
+    if let Some(p) = percent {
+        let w = (r.w * 0.6).min(260.0 * s);
+        let bar = Rect::new(r.x + (r.w - w) / 2.0, line.y + 44.0 * s, w, 5.0 * s);
+        u.progress(bar, p as f32 / 100.0);
+        let f = u.font(ui::SMALL);
+        let note = Rect::new(r.x, bar.y + 18.0 * s, r.w, 20.0 * s);
+        u.g.text_centered(note, "This happens only once", f, ui::DIM);
+    }
+}
+
+fn draw_bar(u: &mut Ui, r: Rect, v: &Viewer, clicked: &mut Option<&'static str>) {
+    let s = u.scale;
+    let recording = v.recording.is_some();
+    let making = v.macro_start.is_some();
+    let items: [(&'static str, &str, &'static str, bool); 17] = [
+        (icons::ARROW_BACK, "Back", "back", false),
+        (icons::HOME, "Home", "home", false),
+        (icons::CROP_SQUARE, "Open apps", "recents", false),
+        ("", "", "", false),
+        (icons::VOLUME_UP, "Louder", "volume-up", false),
+        (icons::VOLUME_DOWN, "Quieter", "volume-down", false),
+        (icons::SCREEN_ROTATION, "Turn the screen", "rotate", false),
+        (icons::FULLSCREEN, "Full screen", "fullscreen", false),
+        ("", "", "", false),
+        (
+            icons::PHOTO_CAMERA,
+            "Take a screenshot",
+            "screenshot",
+            false,
+        ),
+        if recording {
+            (icons::STOP, "Stop recording", "record", true)
+        } else {
+            (icons::VIDEOCAM, "Record a video", "record", false)
+        },
+        (
+            icons::CONTENT_PASTE,
+            "Paste text from this PC",
+            "paste",
+            false,
+        ),
+        (icons::FOLDER, "Get files from Android", "files", false),
+        if v.editor.is_some() {
+            (icons::SAVE, "Save the keys", "keys", true)
+        } else {
+            (icons::KEYBOARD, "Set up game keys", "keys", false)
+        },
+        if making {
+            (icons::STOP, "Finish the macro", "macro", true)
+        } else {
+            (icons::FIBER_MANUAL_RECORD, "Record a macro", "macro", false)
+        },
+        (icons::PLAY_ARROW, "Play the macro", "play", false),
+        (icons::SPEED, "Speed and memory", "stats", v.overlay),
     ];
-    let mut y = r.y + 8.0 * s;
-    let step = ((r.h - 16.0 * s) / (items.len() as f32 - 1.5)).min(40.0 * s);
-    for (label, name) in items {
+    let pill = Rect::new(
+        r.x + 2.0 * s,
+        r.y + (EDGE - 7.0) * s,
+        r.w - 9.0 * s,
+        r.h - 2.0 * (EDGE - 7.0) * s,
+    );
+    u.g.fill(pill, 18.0 * s, ui::PANEL);
+    u.g.outline(pill, 18.0 * s, 1.0, ui::LINE);
+    let step = ((pill.h - 12.0 * s) / (items.len() as f32 - 1.0)).min(46.0 * s);
+    let mut y = pill.y + 6.0 * s;
+    let mut tip = None;
+    for (icon, hint, name, on) in items {
         if name.is_empty() {
             u.g.fill(
-                Rect::new(r.x + 14.0 * s, y + step * 0.25, r.w - 28.0 * s, 1.0),
+                Rect::new(pill.x + 14.0 * s, y + step * 0.25, pill.w - 28.0 * s, 1.0),
                 0.0,
                 ui::LINE,
             );
             y += step * 0.5;
             continue;
         }
-        let active = (name == "keys" && v.editor.is_some())
-            || (name == "record" && v.recording.is_some())
-            || (name == "macro" && v.macro_start.is_some())
-            || (name == "stats" && v.overlay);
-        let b = Rect::new(r.x + 6.0 * s, y, r.w - 12.0 * s, step - 4.0 * s);
-        if u.button(b, label, if active { Kind::Primary } else { Kind::Quiet }) {
+        let h = (step - 4.0 * s).min(42.0 * s);
+        let b = Rect::new(pill.x + (pill.w - 42.0 * s) / 2.0, y, 42.0 * s, h);
+        if u.icon_button(b, icon, on) {
             *clicked = Some(name);
         }
+        if u.hover(b) {
+            tip = Some((b, hint));
+        }
         y += step;
+    }
+    if let Some((b, hint)) = tip {
+        let f = u.font(ui::SMALL);
+        let w = u.g.text_width(hint, f) + 24.0 * s;
+        let t = Rect::new(
+            pill.x - w - 8.0 * s,
+            b.y + (b.h - 30.0 * s) / 2.0,
+            w,
+            30.0 * s,
+        );
+        u.g.shadow(t, 10.0 * s, 10.0 * s, rgba(0, 0.5));
+        u.g.fill(t, 10.0 * s, ui::HOVER);
+        u.g.text_centered(t, hint, f, ui::TEXT);
     }
 }
 
@@ -1500,6 +1651,10 @@ impl ApplicationHandler<Event> for Viewer {
                 self.redraw();
             }
             Event::Message(m) => self.say(m),
+            Event::Working(w) => {
+                self.working = w;
+                self.redraw();
+            }
             Event::App(app, rotation) => {
                 // The picture has to turn against Android's rotation.
                 let turns = (4 - rotation) & 3;
@@ -1545,6 +1700,7 @@ impl ApplicationHandler<Event> for Viewer {
                 if self.closing {
                     return;
                 }
+                self.save_thumb();
                 self.closing = true;
                 self.say("Shutting down Android\u{2026}");
                 let (m, name, proxy) = (
@@ -1567,6 +1723,9 @@ impl ApplicationHandler<Event> for Viewer {
             WindowEvent::DroppedFile(p) => self.dropped(p),
             WindowEvent::Focused(on) => {
                 self.focused = on;
+                if !on {
+                    self.save_thumb();
+                }
                 if !on {
                     self.set_captured(false);
                     self.release_input();

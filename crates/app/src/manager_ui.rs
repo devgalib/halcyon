@@ -1,5 +1,6 @@
 //! Main window: instances, their settings, Android versions and the setup check.
 use crate::gfx::{Gfx, Rect, rgb, rgba};
+use crate::icons;
 use crate::ui::{self, Input, Kind, Ui};
 use halcyon_core::catalog;
 use halcyon_core::check::{self, Check};
@@ -21,15 +22,21 @@ use winit::window::{Window, WindowId};
 
 const REFRESH: Duration = Duration::from_millis(1000);
 const TOAST: Duration = Duration::from_secs(5);
-const SCREENS: [(u32, u32, u32); 7] = [
-    (720, 1280, 280),
-    (1080, 1920, 420),
-    (1600, 2560, 320),
-    (1280, 720, 240),
-    (1600, 900, 240),
-    (1920, 1080, 280),
-    (2560, 1440, 360),
+/// Name, width, height, density.
+const SCREENS: [(&str, u32, u32, u32); 8] = [
+    ("Phone", 1080, 2400, 420),
+    ("Phone, light", 720, 1600, 280),
+    ("Phone, 16:9", 1080, 1920, 420),
+    ("Tablet", 1600, 2560, 320),
+    ("Wide HD", 1280, 720, 240),
+    ("Wide HD+", 1600, 900, 240),
+    ("Wide Full HD", 1920, 1080, 280),
+    ("Wide QHD", 2560, 1440, 360),
 ];
+/// Size of a phone in the gallery, and the space between two.
+const CARD: (f32, f32, f32) = (212.0, 372.0, 18.0);
+const SIDE: f32 = 224.0;
+const DETAIL: f32 = 336.0;
 const RATES: [u32; 7] = [30, 45, 60, 90, 120, 144, 240];
 const MEMORY: [u32; 8] = [1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384];
 const DISKS: [u32; 6] = [8, 16, 32, 64, 128, 256];
@@ -91,7 +98,6 @@ enum Act {
     Start(String),
     Show(String),
     Stop(String),
-    StartAll,
     StopAll,
     Open(Dialog),
     Save(String, Config),
@@ -153,10 +159,20 @@ fn step<T: Copy + PartialOrd>(list: &[T], now: T, dir: i32) -> T {
 fn step_screen(c: &mut Config, dir: i32) {
     let at = SCREENS
         .iter()
-        .position(|s| (s.0, s.1) == (c.width, c.height));
+        .position(|s| (s.1, s.2) == (c.width, c.height));
     let n = SCREENS.len() as i32;
     let s = SCREENS[at.map_or(0, |i| (i as i32 + dir).rem_euclid(n)) as usize];
-    (c.width, c.height, c.dpi) = s;
+    (c.width, c.height, c.dpi) = (s.1, s.2, s.3);
+}
+
+fn screen_name(c: &Config) -> String {
+    SCREENS
+        .iter()
+        .find(|s| (s.1, s.2) == (c.width, c.height))
+        .map_or_else(
+            || format!("{} \u{d7} {}", c.width, c.height),
+            |s| s.0.to_owned(),
+        )
 }
 
 fn memory_name(mib: u32) -> String {
@@ -319,15 +335,6 @@ impl App {
                 }
             }
             Act::Stop(n) => self.stop(&n),
-            Act::StartAll => {
-                let names: Vec<_> = self
-                    .rows
-                    .iter()
-                    .filter(|r| !r.running)
-                    .map(|r| r.name.clone())
-                    .collect();
-                names.iter().for_each(|n| self.start(n));
-            }
             Act::StopAll => {
                 let names: Vec<_> = self
                     .rows
@@ -415,7 +422,7 @@ impl App {
                 scale: s,
                 enabled: dialog.is_none(),
             };
-            let side = Rect::new(0.0, 0.0, 200.0 * s, h);
+            let side = Rect::new(0.0, 0.0, SIDE * s, h);
             self.sidebar(&mut u, side, &mut act);
             let body = Rect::new(side.w, 0.0, w - side.w, h);
             match self.tab {
@@ -432,10 +439,11 @@ impl App {
                 let text = u.fit(text, ui::BODY, w - 80.0 * s);
                 let tw = u.g.text_width(&text, f) + 36.0 * s;
                 let r = Rect::new((w - tw) / 2.0, h - 60.0 * s, tw, 42.0 * s);
-                u.g.fill(r, 10.0 * s, ui::HOVER);
+                u.g.shadow(r, 21.0 * s, 18.0 * s, rgba(0, 0.55));
+                u.g.fill(r, 21.0 * s, ui::HOVER);
                 u.g.outline(
                     r,
-                    10.0 * s,
+                    21.0 * s,
                     1.0,
                     if *error { ui::DANGER } else { ui::ACCENT },
                 );
@@ -445,7 +453,7 @@ impl App {
         self.dialog = dialog;
         self.input.end_frame();
         window.pre_present_notify();
-        if let Err(e) = g.present(ui::BG, None, self.shot.take().as_deref()) {
+        if let Err(e) = g.present(ui::BG, self.shot.take().as_deref()) {
             eprintln!("could not save the window picture: {e}");
         }
         self.gfx = Some(g);
@@ -457,220 +465,130 @@ impl App {
     fn sidebar(&self, u: &mut Ui, r: Rect, act: &mut Option<Act>) {
         let s = u.scale;
         u.g.fill(r, 0.0, ui::PANEL);
-        u.label(22.0 * s, 22.0 * s, "Halcyon", ui::TITLE, ui::TEXT);
+        u.g.fill(Rect::new(r.w - 1.0, 0.0, 1.0, r.h), 0.0, ui::LINE);
+        let logo = Rect::new(20.0 * s, 24.0 * s, 38.0 * s, 38.0 * s);
+        u.g.gradient(logo, 12.0 * s, ui::ACCENT, ui::ACCENT_2);
+        u.g.icon(logo, icons::SMARTPHONE, 22.0 * s, ui::ON_ACCENT);
+        u.label(70.0 * s, 31.0 * s, "Halcyon", ui::HEAD, ui::TEXT);
         let problems = self.checks.iter().any(|c| c.ok == Some(false));
         let tabs = [
-            ("Instances", Tab::Instances),
-            ("Android versions", Tab::Versions),
-            (
-                if problems {
-                    "Setup check !"
-                } else {
-                    "Setup check"
-                },
-                Tab::Setup,
-            ),
+            (icons::SMARTPHONE, "My phones", Tab::Instances),
+            (icons::ANDROID, "Android versions", Tab::Versions),
+            (icons::VERIFIED_USER, "PC check", Tab::Setup),
         ];
-        for (i, (label, tab)) in tabs.into_iter().enumerate() {
+        for (i, (icon, label, tab)) in tabs.into_iter().enumerate() {
             let b = Rect::new(
-                10.0 * s,
-                (76.0 + 44.0 * i as f32) * s,
-                r.w - 20.0 * s,
-                38.0 * s,
+                12.0 * s,
+                (92.0 + 50.0 * i as f32) * s,
+                r.w - 24.0 * s,
+                44.0 * s,
             );
             let on = self.tab == tab;
             if on || u.hover(b) {
-                u.g.fill(b, 8.0 * s, if on { ui::HOVER } else { ui::CARD });
+                u.g.fill(b, 14.0 * s, if on { ui::HOVER } else { ui::CARD });
             }
+            u.g.icon(
+                Rect::new(b.x + 8.0 * s, b.y, 32.0 * s, b.h),
+                icon,
+                21.0 * s,
+                if on { ui::ACCENT } else { ui::DIM },
+            );
             u.label(
-                b.x + 12.0 * s,
-                b.y + 9.0 * s,
+                b.x + 48.0 * s,
+                b.y + 12.0 * s,
                 label,
                 ui::STRONG,
                 if on { ui::TEXT } else { ui::DIM },
             );
+            if tab == Tab::Setup && problems {
+                let dot = Rect::new(b.x + b.w - 20.0 * s, b.y + 18.0 * s, 8.0 * s, 8.0 * s);
+                u.g.fill(dot, dot.h, ui::DANGER);
+            }
             if u.clicked(b) {
                 *act = Some(Act::Tab(tab));
             }
         }
         let running = self.rows.iter().filter(|r| r.running).count();
-        let (_, free) = check::memory_mib();
+        let (all, free) = check::memory_mib();
+        let card = Rect::new(12.0 * s, r.h - 102.0 * s, r.w - 24.0 * s, 88.0 * s);
+        u.g.fill(card, 16.0 * s, ui::CARD);
+        let x = card.x + 16.0 * s;
+        let text = match running {
+            0 => "Nothing running".to_owned(),
+            1 => "1 phone running".to_owned(),
+            n => format!("{n} phones running"),
+        };
+        u.label(x, card.y + 13.0 * s, &text, ui::SMALL, ui::TEXT);
         u.label(
-            22.0 * s,
-            r.h - 52.0 * s,
-            &format!("{running} running"),
-            ui::SMALL,
-            ui::DIM,
-        );
-        u.label(
-            22.0 * s,
-            r.h - 32.0 * s,
+            x,
+            card.y + 35.0 * s,
             &format!("{:.1} GB memory free", free as f32 / 1024.0),
             ui::SMALL,
             ui::DIM,
         );
+        let used = 1.0 - free as f32 / all.max(1) as f32;
+        let bar = Rect::new(x, card.y + 65.0 * s, card.w - 32.0 * s, 5.0 * s);
+        u.progress(bar, used);
     }
 
     fn instances(&self, u: &mut Ui, r: Rect, act: &mut Option<Act>) {
         let s = u.scale;
-        let detail_w = 300.0 * s;
-        let list = Rect::new(r.x + 24.0 * s, 24.0 * s, r.w - detail_w - 48.0 * s, r.h);
-        u.label(list.x, list.y, "Instances", ui::TITLE, ui::TEXT);
-        let mut x = list.x + list.w - 80.0 * s;
-        for (label, kind, on, make) in [
-            ("New", Kind::Primary, !self.images.is_empty(), 0),
+        let detail_w = if self.rows.is_empty() {
+            0.0
+        } else {
+            DETAIL * s
+        };
+        let list = Rect::new(r.x + 28.0 * s, 26.0 * s, r.w - detail_w - 56.0 * s, r.h);
+        if self.rows.is_empty() {
+            self.welcome(u, r, act);
+            return;
+        }
+        let top = 86.0 * s;
+        let (cw, ch, gap) = (CARD.0 * s, CARD.1 * s, CARD.2 * s);
+        let columns = self.columns(r.w, s);
+        for (i, row) in self.rows.iter().enumerate() {
+            let card = Rect::new(
+                list.x + (i % columns) as f32 * (cw + gap),
+                top + (i / columns) as f32 * (ch + gap) - self.scroll * s,
+                cw,
+                ch,
+            );
+            if card.y + card.h > 0.0 && card.y < r.h {
+                self.phone(u, card, row, act);
+            }
+        }
+        // The title stays while the phones scroll under it.
+        u.g.fill(Rect::new(r.x, 0.0, r.w - detail_w, 76.0 * s), 0.0, ui::BG);
+        u.label(list.x, list.y, "My phones", ui::TITLE, ui::TEXT);
+        let mut x = list.x + list.w;
+        for (label, w, kind, on, make) in [
+            (
+                "New phone",
+                116.0,
+                Kind::Primary,
+                !self.images.is_empty(),
+                0,
+            ),
             (
                 "Stop all",
+                88.0,
                 Kind::Normal,
-                self.rows.iter().any(|r| r.running),
+                self.rows.iter().filter(|r| r.running).count() > 1,
                 1,
             ),
-            (
-                "Start all",
-                Kind::Normal,
-                self.rows.iter().filter(|r| !r.running).count() > 1,
-                2,
-            ),
         ] {
-            if on
-                && u.button(
-                    Rect::new(x, list.y - 2.0 * s, 80.0 * s, 36.0 * s),
-                    label,
-                    kind,
-                )
-            {
-                *act = Some(match make {
-                    0 => Act::Open(self.new_dialog()),
-                    1 => Act::StopAll,
-                    _ => Act::StartAll,
-                });
-            }
-            if on {
-                x -= 88.0 * s;
-            }
-        }
-        if self.rows.is_empty() {
-            let (text, button) = if self.images.is_empty() {
-                ("Install an Android version to begin.", "Android versions")
-            } else {
-                ("No instances yet.", "Create one")
-            };
-            let c = Rect::new(list.x, r.h * 0.4, list.w, 30.0 * s);
-            let f = u.font(ui::BODY);
-            u.g.text_centered(c, text, f, ui::DIM);
-            let b = Rect::new(
-                c.x + (c.w - 160.0 * s) / 2.0,
-                c.y + 44.0 * s,
-                160.0 * s,
-                40.0 * s,
-            );
-            if u.button(b, button, Kind::Primary) {
-                *act = Some(if self.images.is_empty() {
-                    Act::Tab(Tab::Versions)
-                } else {
-                    Act::Open(self.new_dialog())
-                });
-            }
-        }
-        let top = 80.0 * s;
-        let mut y = top - self.scroll * s;
-        for row in &self.rows {
-            let card = Rect::new(list.x, y, list.w, 76.0 * s);
-            y += 86.0 * s;
-            if card.y < top - 1.0 || card.y > r.h {
+            if !on {
                 continue;
             }
-            let selected = self.selected.as_ref() == Some(&row.name);
-            u.g.fill(
-                card,
-                12.0 * s,
-                if selected || u.hover(card) {
-                    ui::HOVER
+            x -= w * s;
+            if u.button(Rect::new(x, list.y, w * s, 38.0 * s), label, kind) {
+                *act = Some(if make == 0 {
+                    Act::Open(self.new_dialog())
                 } else {
-                    ui::CARD
-                },
-            );
-            if selected {
-                u.g.outline(card, 12.0 * s, 1.5 * s, ui::ACCENT);
+                    Act::StopAll
+                });
             }
-            let busy = self.busy.contains(&row.name);
-            let starting = self.windows.contains_key(&row.name) && !row.running;
-            let dot = Rect::new(card.x + 20.0 * s, card.y + 33.0 * s, 10.0 * s, 10.0 * s);
-            let color = if busy || starting {
-                ui::WARN
-            } else if row.running {
-                ui::ACCENT
-            } else {
-                rgb(0x4A5468)
-            };
-            u.g.fill(dot, 5.0 * s, color);
-            let room = card.w - if row.running { 230.0 } else { 150.0 } * s;
-            let name = u.fit(&row.name, ui::STRONG, room);
-            u.label(
-                card.x + 46.0 * s,
-                card.y + 16.0 * s,
-                &name,
-                ui::STRONG,
-                ui::TEXT,
-            );
-            let c = &row.config;
-            let spec = format!(
-                "{}  \u{b7}  {} \u{d7} {}  \u{b7}  {} cores  \u{b7}  {}",
-                image_title(&c.image),
-                c.width,
-                c.height,
-                c.cpus,
-                memory_name(c.memory_mib)
-            );
-            let spec = u.fit(&spec, ui::SMALL, room);
-            u.label(
-                card.x + 46.0 * s,
-                card.y + 41.0 * s,
-                &spec,
-                ui::SMALL,
-                ui::DIM,
-            );
-            let b = Rect::new(
-                card.x + card.w - 86.0 * s,
-                card.y + 20.0 * s,
-                70.0 * s,
-                36.0 * s,
-            );
-            let mut used = false;
-            if busy || starting {
-                let f = u.font(ui::SMALL);
-                u.g.text_centered(
-                    b,
-                    if busy {
-                        "Working\u{2026}"
-                    } else {
-                        "Starting\u{2026}"
-                    },
-                    f,
-                    ui::DIM,
-                );
-            } else if row.running {
-                used |= u.hover(b);
-                if u.button(b, "Stop", Kind::Danger) {
-                    *act = Some(Act::Stop(row.name.clone()));
-                }
-                let open = Rect {
-                    x: b.x - 76.0 * s,
-                    ..b
-                };
-                used |= u.hover(open);
-                if u.button(open, "Show", Kind::Quiet) {
-                    *act = Some(Act::Show(row.name.clone()));
-                }
-            } else {
-                used |= u.hover(b);
-                if u.button(b, "Start", Kind::Primary) {
-                    *act = Some(Act::Start(row.name.clone()));
-                }
-            }
-            if !used && u.clicked(card) {
-                *act = Some(Act::Select(row.name.clone()));
-            }
+            x -= 10.0 * s;
         }
         if let Some(row) = self
             .rows
@@ -682,63 +600,218 @@ impl App {
         }
     }
 
+    /// How many phones fit side by side in a page this wide.
+    fn columns(&self, page: f32, s: f32) -> usize {
+        let room = page - (DETAIL + 56.0) * s;
+        (((room / s + CARD.2) / (CARD.0 + CARD.2)) as usize).max(1)
+    }
+
+    fn welcome(&self, u: &mut Ui, r: Rect, act: &mut Option<Act>) {
+        let s = u.scale;
+        let missing = self.images.is_empty();
+        let logo = Rect::new(r.x + (r.w - 96.0 * s) / 2.0, r.h * 0.28, 96.0 * s, 96.0 * s);
+        u.g.shadow(logo, 30.0 * s, 50.0 * s, rgba(0x5B8CFF, 0.35));
+        u.g.gradient(logo, 30.0 * s, ui::ACCENT, ui::ACCENT_2);
+        u.g.icon(logo, icons::ANDROID, 56.0 * s, ui::ON_ACCENT);
+        let mut line = Rect::new(r.x, logo.y + 124.0 * s, r.w, 34.0 * s);
+        let f = u.font(ui::TITLE);
+        u.g.text_centered(line, "Your first Android phone", f, ui::TEXT);
+        line.y += 40.0 * s;
+        let text = if missing {
+            "Choose an Android version to download. It takes a few minutes."
+        } else {
+            "Everything is installed. Create a phone and start it."
+        };
+        let f = u.font(ui::BODY);
+        u.g.text_centered(line, text, f, ui::DIM);
+        let b = Rect::new(
+            r.x + (r.w - 190.0 * s) / 2.0,
+            line.y + 56.0 * s,
+            190.0 * s,
+            46.0 * s,
+        );
+        let label = if missing {
+            "Choose version"
+        } else {
+            "Create a phone"
+        };
+        if u.button(b, label, Kind::Primary) {
+            *act = Some(if missing {
+                Act::Tab(Tab::Versions)
+            } else {
+                Act::Open(self.new_dialog())
+            });
+        }
+    }
+
+    /// One phone in the gallery: its last picture, name, state and main button.
+    fn phone(&self, u: &mut Ui, card: Rect, row: &Row, act: &mut Option<Act>) {
+        let s = u.scale;
+        let selected = self.selected.as_ref() == Some(&row.name);
+        let hot = u.hover(card);
+        if selected {
+            u.g.shadow(card, 24.0 * s, 22.0 * s, rgba(0x5B8CFF, 0.22));
+        }
+        u.g.fill(
+            card,
+            24.0 * s,
+            if hot && !selected {
+                rgb(0x1B2130)
+            } else {
+                ui::CARD
+            },
+        );
+        if selected {
+            u.g.outline(card, 24.0 * s, 1.5 * s, ui::ACCENT_2);
+        }
+        let c = &row.config;
+        let (room_w, room_h) = (card.w - 44.0 * s, 232.0 * s);
+        let k = (room_w / c.width as f32).min(room_h / c.height as f32);
+        let (w, h) = (c.width as f32 * k, c.height as f32 * k);
+        let pic = Rect::new(
+            (card.x + (card.w - w) / 2.0).round(),
+            (card.y + 18.0 * s + (room_h - h) / 2.0).round(),
+            w.round(),
+            h.round(),
+        );
+        let radius = w.min(h) * 0.1;
+        let rim = |by: f32| Rect::new(pic.x - by, pic.y - by, pic.w + 2.0 * by, pic.h + 2.0 * by);
+        u.g.shadow(rim(3.0 * s), radius, 16.0 * s, rgba(0, 0.5));
+        u.g.gradient(rim(4.0 * s), radius + 4.0 * s, rgb(0x59637A), rgb(0x2A3040));
+        u.g.fill(rim(3.0 * s), radius + 3.0 * s, rgb(0x05070B));
+        let thumb = self.manager.dir(&row.name).join("thumb.png");
+        if !u.g.picture(pic, radius, &thumb) {
+            u.g.gradient(pic, radius, rgb(0x33206B), rgb(0x1A8C96));
+            u.g.icon(pic, icons::ANDROID, 40.0 * s, rgba(0xFFFFFF, 0.85));
+        }
+        let busy = self.busy.contains(&row.name);
+        let starting = self.windows.contains_key(&row.name) && !row.running;
+        let (state, color) = if busy {
+            ("Working\u{2026}", ui::WARN)
+        } else if starting {
+            ("Starting\u{2026}", ui::WARN)
+        } else if row.running {
+            ("Running", ui::ACCENT)
+        } else {
+            ("Off", ui::DIM)
+        };
+        if !row.running && !busy && !starting {
+            u.g.fill(pic, radius, rgba(0x0B0E15, 0.35));
+        }
+        let x = card.x + 18.0 * s;
+        let name = u.fit(&row.name, ui::STRONG, card.w - 36.0 * s);
+        u.label(x, card.y + 266.0 * s, &name, ui::STRONG, ui::TEXT);
+        let dot = Rect::new(x, card.y + 298.0 * s, 8.0 * s, 8.0 * s);
+        u.g.fill(dot, dot.h, color);
+        u.label(x + 15.0 * s, card.y + 293.0 * s, state, ui::SMALL, ui::DIM);
+        let mut used = false;
+        if !busy && !starting {
+            let b = Rect::new(
+                card.x + card.w - 58.0 * s,
+                card.y + card.h - 58.0 * s,
+                42.0 * s,
+                42.0 * s,
+            );
+            let wide = Rect::new(
+                card.x + 16.0 * s,
+                b.y,
+                card.w - if row.running { 84.0 } else { 32.0 } * s,
+                42.0 * s,
+            );
+            if row.running {
+                used |= u.hover(b) || u.hover(wide);
+                if u.button(wide, "Open", Kind::Primary) {
+                    *act = Some(Act::Show(row.name.clone()));
+                }
+                if u.button(b, "", Kind::Danger) {
+                    *act = Some(Act::Stop(row.name.clone()));
+                }
+                u.g.icon(b, icons::STOP, 22.0 * s, ui::DANGER);
+            } else {
+                used |= u.hover(wide);
+                let kind = if selected || hot {
+                    Kind::Primary
+                } else {
+                    Kind::Normal
+                };
+                if kind == Kind::Normal {
+                    u.g.fill(wide, wide.h, ui::HOVER);
+                }
+                if u.button(wide, "Start", kind) {
+                    *act = Some(Act::Start(row.name.clone()));
+                }
+            }
+        }
+        if !used && u.clicked(card) {
+            *act = Some(Act::Select(row.name.clone()));
+        }
+    }
+
     fn details(&self, u: &mut Ui, r: Rect, row: &Row, act: &mut Option<Act>) {
         let s = u.scale;
-        u.g.fill(r, 0.0, rgb(0x131720));
-        let (x, w) = (r.x + 20.0 * s, r.w - 40.0 * s);
-        let name = u.fit(&row.name, ui::TITLE, w);
-        u.label(x, 24.0 * s, &name, ui::TITLE, ui::TEXT);
+        u.g.fill(r, 0.0, ui::PANEL);
+        u.g.fill(Rect::new(r.x, 0.0, 1.0, r.h), 0.0, ui::LINE);
+        let (x, w) = (r.x + 24.0 * s, r.w - 48.0 * s);
+        let free = !row.running && !self.busy.contains(&row.name);
+        let name = u.fit(&row.name, ui::HEAD, w - 90.0 * s);
+        u.label(x, 30.0 * s, &name, ui::HEAD, ui::TEXT);
+        u.label(
+            x,
+            58.0 * s,
+            &image_title(&row.config.image),
+            ui::SMALL,
+            ui::DIM,
+        );
+        if free {
+            let b = Rect::new(x + w - 40.0 * s, 30.0 * s, 40.0 * s, 40.0 * s);
+            if u.icon_button(b, icons::DELETE, false) {
+                *act = Some(Act::Open(Dialog::Delete {
+                    name: row.name.clone(),
+                }));
+            }
+            let b = Rect {
+                x: b.x - 44.0 * s,
+                ..b
+            };
+            if u.icon_button(b, icons::CONTENT_COPY, false) {
+                let name = (2..)
+                    .map(|n| format!("{}-{n}", row.name.chars().take(28).collect::<String>()))
+                    .find(|n| !self.manager.dir(n).exists())
+                    .unwrap_or_default();
+                *act = Some(Act::Open(Dialog::Clone {
+                    from: row.name.clone(),
+                    name,
+                }));
+            }
+        }
         let mut c = row.config.clone();
-        let y = settings(u, x, 66.0 * s, w, &mut c);
+        let y = settings(u, x, 98.0 * s, w, &mut c);
         if c != row.config {
             *act = Some(Act::Save(row.name.clone(), c));
         }
-        let note = if row.running {
-            "Changes apply at the next start."
-        } else {
-            "Disk size is fixed after creation."
-        };
-        u.label(x, y + 6.0 * s, note, ui::SMALL, ui::DIM);
-        let b = Rect::new(x, r.h - 58.0 * s, (w - 10.0 * s) / 2.0, 38.0 * s);
-        if row.running || self.busy.contains(&row.name) {
-            return;
-        }
-        if u.button(b, "Clone", Kind::Normal) {
-            let name = (2..)
-                .map(|n| format!("{}-{n}", row.name.chars().take(28).collect::<String>()))
-                .find(|n| !self.manager.dir(n).exists())
-                .unwrap_or_default();
-            *act = Some(Act::Open(Dialog::Clone {
-                from: row.name.clone(),
-                name,
-            }));
-        }
-        if u.button(
-            Rect {
-                x: b.x + b.w + 10.0 * s,
-                ..b
-            },
-            "Delete",
-            Kind::Danger,
-        ) {
-            *act = Some(Act::Open(Dialog::Delete {
-                name: row.name.clone(),
-            }));
+        if row.running {
+            u.label(
+                x,
+                y + 8.0 * s,
+                "Changes apply at the next start.",
+                ui::SMALL,
+                ui::WARN,
+            );
         }
     }
 
     fn versions(&self, u: &mut Ui, r: Rect, act: &mut Option<Act>) {
         let s = u.scale;
-        let (x, w) = (r.x + 24.0 * s, r.w - 48.0 * s);
-        u.label(x, 24.0 * s, "Android versions", ui::TITLE, ui::TEXT);
+        let (x, w) = (r.x + 28.0 * s, (r.w - 56.0 * s).min(860.0 * s));
+        u.label(x, 26.0 * s, "Android versions", ui::TITLE, ui::TEXT);
         u.label(
             x,
-            60.0 * s,
+            66.0 * s,
             "Downloaded from Google's Android build server when you choose to.",
             ui::SMALL,
             ui::DIM,
         );
-        let mut y = 96.0 * s;
+        let mut y = 106.0 * s;
         let tools = catalog::tools_installed(&self.manager);
         let extra = self.images.iter().filter(|i| catalog::version(i).is_none());
         let known = catalog::available().map(|v| {
@@ -755,22 +828,25 @@ impl App {
         for (id, title, note) in
             known.chain(extra.map(|i| (i.as_str(), i.as_str(), "Imported from this PC".to_owned())))
         {
-            let card = Rect::new(x, y, w, 76.0 * s);
-            y += 86.0 * s;
-            u.g.fill(card, 12.0 * s, ui::CARD);
+            let card = Rect::new(x, y, w, 92.0 * s);
+            y += 106.0 * s;
+            u.g.fill(card, 20.0 * s, ui::CARD);
+            let badge = Rect::new(card.x + 20.0 * s, card.y + 22.0 * s, 48.0 * s, 48.0 * s);
+            u.g.gradient(badge, 15.0 * s, ui::ACCENT, ui::ACCENT_2);
+            u.g.icon(badge, icons::ANDROID, 28.0 * s, ui::ON_ACCENT);
             u.label(
-                card.x + 20.0 * s,
-                card.y + 16.0 * s,
+                card.x + 86.0 * s,
+                card.y + 22.0 * s,
                 title,
                 ui::STRONG,
                 ui::TEXT,
             );
             let installed = self.images.iter().any(|i| i == id) && tools;
             let b = Rect::new(
-                card.x + card.w - 116.0 * s,
-                card.y + 20.0 * s,
+                card.x + card.w - 124.0 * s,
+                card.y + 26.0 * s,
                 100.0 * s,
-                36.0 * s,
+                40.0 * s,
             );
             let now = self.installing.as_ref().filter(|i| i.0 == id);
             let line = match now {
@@ -780,28 +856,20 @@ impl App {
                 None => note,
             };
             u.label(
-                card.x + 20.0 * s,
-                card.y + 41.0 * s,
+                card.x + 86.0 * s,
+                card.y + 48.0 * s,
                 &line,
                 ui::SMALL,
                 if installed { ui::ACCENT } else { ui::DIM },
             );
             if let Some((_, _, percent, _)) = now {
                 let bar = Rect::new(
-                    card.x + 20.0 * s,
-                    card.y + 66.0 * s,
-                    card.w - 160.0 * s,
-                    4.0 * s,
+                    card.x + 86.0 * s,
+                    card.y + 74.0 * s,
+                    card.w - 230.0 * s,
+                    5.0 * s,
                 );
-                u.g.fill(bar, 2.0 * s, ui::PANEL);
-                u.g.fill(
-                    Rect {
-                        w: bar.w * *percent as f32 / 100.0,
-                        ..bar
-                    },
-                    2.0 * s,
-                    ui::ACCENT,
-                );
+                u.progress(bar, *percent as f32 / 100.0);
                 if u.button(b, "Cancel", Kind::Normal) {
                     *act = Some(Act::CancelInstall);
                 }
@@ -824,45 +892,40 @@ impl App {
 
     fn setup(&self, u: &mut Ui, r: Rect, act: &mut Option<Act>) {
         let s = u.scale;
-        let (x, w) = (r.x + 24.0 * s, r.w - 48.0 * s);
-        u.label(x, 24.0 * s, "Setup check", ui::TITLE, ui::TEXT);
+        let (x, w) = (r.x + 28.0 * s, (r.w - 56.0 * s).min(860.0 * s));
+        u.label(x, 26.0 * s, "PC check", ui::TITLE, ui::TEXT);
         if u.button(
-            Rect::new(x + w - 110.0 * s, 22.0 * s, 110.0 * s, 36.0 * s),
+            Rect::new(x + w - 120.0 * s, 26.0 * s, 120.0 * s, 38.0 * s),
             "Check again",
             Kind::Normal,
         ) {
             *act = Some(Act::Recheck);
         }
         for (i, c) in self.checks.iter().enumerate() {
-            let card = Rect::new(x, (80.0 + 66.0 * i as f32) * s, w, 58.0 * s);
-            u.g.fill(card, 12.0 * s, ui::CARD);
-            let (color, state) = match c.ok {
-                Some(true) => (ui::ACCENT, "Good"),
-                Some(false) => (ui::DANGER, "Problem"),
-                None => (ui::WARN, "Limited"),
+            let card = Rect::new(x, (88.0 + 72.0 * i as f32) * s, w, 64.0 * s);
+            u.g.fill(card, 18.0 * s, ui::CARD);
+            let (color, icon) = match c.ok {
+                Some(true) => (ui::ACCENT, icons::CHECK_CIRCLE),
+                Some(false) => (ui::DANGER, icons::ERROR),
+                None => (ui::WARN, icons::WARNING),
             };
             u.label(
-                card.x + 20.0 * s,
-                card.y + 10.0 * s,
+                card.x + 62.0 * s,
+                card.y + 12.0 * s,
                 c.name,
                 ui::STRONG,
                 ui::TEXT,
             );
-            let detail = u.fit(&c.detail, ui::SMALL, w - 130.0 * s);
+            let detail = u.fit(&c.detail, ui::SMALL, w - 84.0 * s);
             u.label(
-                card.x + 20.0 * s,
-                card.y + 32.0 * s,
+                card.x + 62.0 * s,
+                card.y + 35.0 * s,
                 &detail,
                 ui::SMALL,
                 ui::DIM,
             );
-            let f = u.font(ui::STRONG);
-            u.g.text_centered(
-                Rect::new(card.x + w - 100.0 * s, card.y, 90.0 * s, card.h),
-                state,
-                f,
-                color,
-            );
+            let place = Rect::new(card.x + 8.0 * s, card.y, 52.0 * s, card.h);
+            u.g.icon(place, icon, 26.0 * s, color);
         }
     }
 
@@ -870,21 +933,23 @@ impl App {
         let s = u.scale;
         u.g.fill(Rect::new(0.0, 0.0, w, h), 0.0, rgba(0x05070B, 0.62));
         let height = if matches!(d, Dialog::New { .. }) {
-            560.0
+            640.0
         } else {
             220.0
         };
         let r = Rect::new(
-            (w - 420.0 * s) / 2.0,
+            (w - 460.0 * s) / 2.0,
             ((h - height * s) / 2.0).max(8.0),
-            420.0 * s,
+            460.0 * s,
             height * s,
         );
-        u.g.fill(r, 16.0 * s, ui::CARD);
+        u.g.shadow(r, 28.0 * s, 40.0 * s, rgba(0, 0.6));
+        u.g.fill(r, 28.0 * s, ui::PANEL);
+        u.g.outline(r, 28.0 * s, 1.0, ui::LINE);
         let (x, inner) = (r.x + 24.0 * s, r.w - 48.0 * s);
         let field = Rect::new(x, r.y + 62.0 * s, inner, 42.0 * s);
         let (title, confirm, kind) = match d {
-            Dialog::New { .. } => ("New instance".to_owned(), "Create", Kind::Primary),
+            Dialog::New { .. } => ("New phone".to_owned(), "Create", Kind::Primary),
             Dialog::Clone { from, .. } => (format!("Clone {from}"), "Clone", Kind::Primary),
             Dialog::Delete { name } => (format!("Delete {name}?"), "Delete", Kind::Danger),
             Dialog::Remove { id } => (
@@ -981,7 +1046,7 @@ impl App {
 /// Settings shared by the details pane and the new instance dialog. Returns the y position below them.
 fn settings(u: &mut Ui, x: f32, mut y: f32, w: f32, c: &mut Config) -> f32 {
     let s = u.scale;
-    let label_w = 90.0 * s;
+    let label_w = 104.0 * s;
     let max_cpus = std::thread::available_parallelism().map_or(4, |n| n.get() as u32);
     let mut row = |u: &mut Ui, label: &str, value: &str| {
         u.label(x, y + 7.0 * s, label, ui::BODY, ui::DIM);
@@ -995,23 +1060,24 @@ fn settings(u: &mut Ui, x: f32, mut y: f32, w: f32, c: &mut Config) -> f32 {
     if d != 0 {
         c.memory_mib = step(&MEMORY, c.memory_mib, d);
     }
-    let d = row(u, "Screen", &format!("{} \u{d7} {}", c.width, c.height));
+    let d = row(u, "Screen", &screen_name(c));
     if d != 0 {
         step_screen(c, d);
     }
-    let d = row(u, "Density", &format!("{} dpi", c.dpi));
+    let d = row(u, "Zoom", &format!("{} dpi", c.dpi));
     c.dpi = c.dpi.saturating_add_signed(d * 20).clamp(120, 640);
     let d = row(u, "Speed limit", &format!("{} FPS", c.fps));
     if d != 0 {
         c.fps = step(&RATES, c.fps, d);
     }
     for (label, v) in [
+        ("Modern look", &mut c.modern),
         ("Internet", &mut c.network),
         ("Sound", &mut c.audio),
         ("Shared clipboard", &mut c.clipboard),
-        ("Eco in background", &mut c.eco),
+        ("Save power in background", &mut c.eco),
         ("GPU graphics", &mut c.gpu),
-        ("Lean Android", &mut c.lean),
+        ("Without phone-only parts", &mut c.lean),
     ] {
         // QEMU always draws in software.
         if label == "GPU graphics" && halcyon_vm::uses_qemu() {
@@ -1033,8 +1099,8 @@ impl ApplicationHandler<Event> for App {
         }
         let attrs = crate::gfx::window_attributes()
             .with_title("Halcyon")
-            .with_inner_size(LogicalSize::new(1040.0, 660.0))
-            .with_min_inner_size(LogicalSize::new(860.0, 640.0));
+            .with_inner_size(LogicalSize::new(1240.0, 780.0))
+            .with_min_inner_size(LogicalSize::new(900.0, 680.0));
         let made = el
             .create_window(attrs)
             .map_err(|e| e.to_string())
@@ -1122,8 +1188,17 @@ impl ApplicationHandler<Event> for App {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
                 };
-                let most = (self.rows.len() as f32 - 4.0).max(0.0) * 86.0;
-                self.scroll = (self.scroll - lines.signum() * 86.0).clamp(0.0, most);
+                let s = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |w| w.scale_factor() as f32);
+                let (w, h) = self
+                    .gfx
+                    .as_ref()
+                    .map_or((1.0, 1.0), |g| (g.size.0 as f32 / s, g.size.1 as f32 / s));
+                let lines_of = self.rows.len().div_ceil(self.columns(w - SIDE, 1.0));
+                let most = (lines_of as f32 * (CARD.1 + CARD.2) + 86.0 - h).max(0.0);
+                self.scroll = (self.scroll - lines.signum() * 90.0).clamp(0.0, most);
                 self.redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -1173,7 +1248,7 @@ mod tests {
             ..Config::default()
         };
         step_screen(&mut c, 1);
-        assert_eq!((c.width, c.height), (720, 1280));
+        assert_eq!((c.width, c.height), (1080, 2400));
         step_screen(&mut c, -1);
         assert_eq!((c.width, c.height), (2560, 1440));
     }

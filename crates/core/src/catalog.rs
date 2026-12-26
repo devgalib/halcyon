@@ -158,6 +158,8 @@ pub fn install(m: &Manager, id: &str, progress: &mut Progress) -> io::Result<()>
         import(m, id, &file, progress)?;
         fs::remove_file(file)?;
     }
+    // Not needed for a working Android; the first start tries again.
+    let _ = crate::look::apps(m, progress);
     Ok(())
 }
 
@@ -194,7 +196,7 @@ fn address(d: &Download) -> String {
     }
 }
 
-fn download(d: &Download, dir: &Path, progress: &mut Progress) -> io::Result<PathBuf> {
+pub(crate) fn download(d: &Download, dir: &Path, progress: &mut Progress) -> io::Result<PathBuf> {
     let done = dir.join(d.file);
     if done.is_file() {
         return Ok(done);

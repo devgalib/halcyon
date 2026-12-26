@@ -49,12 +49,13 @@ struct Quad {
     rect: [f32; 4],
     uv: [f32; 4],
     color: [f32; 4],
-    /// Corner radius, 0 for a box or 1 for a glyph, border width, unused.
+    /// Corner radius, kind (see the shader), border width, blur.
+    /// For a box, `uv` holds the colour at the lower right corner.
     params: [f32; 4],
 }
 
 const SHADER: &str = r"
-struct Globals { screen: vec2f, turns: f32, pad: f32, guest: vec4f }
+struct Globals { screen: vec2f, turns: f32, radius: f32, guest: vec4f }
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var smp: sampler;
@@ -66,7 +67,13 @@ struct Quad {
 struct V {
   @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) local: vec2f,
   @location(2) @interpolate(flat) half: vec2f, @location(3) @interpolate(flat) color: vec4f,
-  @location(4) @interpolate(flat) params: vec4f,
+  @location(4) @interpolate(flat) params: vec4f, @location(5) @interpolate(flat) corner: vec4f,
+}
+// Distance to the edge of a rounded box around the origin; negative inside.
+fn box(p: vec2f, half: vec2f, radius: f32) -> f32 {
+  let r = min(radius, min(half.x, half.y));
+  let d = abs(p) - half + r;
+  return length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - r;
 }
 fn corner(i: u32) -> vec2f { return vec2f(f32(i & 1u), f32(i >> 1u)); }
 fn clip(p: vec2f) -> vec4f {
@@ -81,29 +88,49 @@ fn clip(p: vec2f) -> vec4f {
   v.local = (c - 0.5) * q.rect.zw;
   v.color = q.color;
   v.params = q.params;
+  v.corner = q.uv;
   return v;
 }
 @fragment fn quad_fs(v: V) -> @location(0) vec4f {
   let coverage = textureSampleLevel(tex, smp, v.uv, 0.0).r;
-  if v.params.y > 0.5 { return vec4f(v.color.rgb, v.color.a * coverage); }
-  let r = min(v.params.x, min(v.half.x, v.half.y));
-  let d = abs(v.local) - v.half + r;
-  let dist = length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - r;
+  // Kind 1 is a glyph or icon, kind 2 a picture, kind 0 a box.
+  if v.params.y > 0.5 && v.params.y < 1.5 { return vec4f(v.color.rgb, v.color.a * coverage); }
+  let blur = v.params.w;
+  let dist = box(v.local, v.half - blur, v.params.x);
+  if blur > 0.0 {
+    let t = smoothstep(blur, -blur, dist);
+    return vec4f(v.color.rgb, v.color.a * t * t);
+  }
   var a = clamp(0.5 - dist, 0.0, 1.0);
+  if v.params.y > 1.5 {
+    return vec4f(textureSampleLevel(tex, smp, v.uv, 0.0).rgb, a);
+  }
   if v.params.z > 0.0 { a = a * clamp(0.5 + dist + v.params.z, 0.0, 1.0); }
-  return vec4f(v.color.rgb, v.color.a * a);
+  let t = clamp(dot(v.local / v.half, vec2f(0.25)) + 0.5, 0.0, 1.0);
+  let c = mix(v.color, v.corner, t);
+  return vec4f(c.rgb, c.a * a);
 }
-struct G { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+struct G { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) local: vec2f }
 @vertex fn guest_vs(@builtin(vertex_index) i: u32) -> G {
   let c = corner(i);
   var uv = c;
   if g.turns > 2.5 { uv = vec2f(1.0 - c.y, c.x); }
   else if g.turns > 1.5 { uv = vec2f(1.0) - c; }
   else if g.turns > 0.5 { uv = vec2f(c.y, 1.0 - c.x); }
-  return G(clip(g.guest.xy + c * g.guest.zw), uv);
+  return G(clip(g.guest.xy + c * g.guest.zw), uv, (c - 0.5) * g.guest.zw);
 }
 @fragment fn guest_fs(v: G) -> @location(0) vec4f {
-  return vec4f(textureSampleLevel(tex, smp, v.uv, 0.0).rgb, 1.0);
+  let a = clamp(0.5 - box(v.local, g.guest.zw * 0.5, g.radius), 0.0, 1.0);
+  // How many guest pixels fall on one of ours. Four samples keep small text clean when shrinking.
+  let dx = dpdx(v.uv);
+  let dy = dpdy(v.uv);
+  let step = max(length(dx * vec2f(textureDimensions(tex))), length(dy * vec2f(textureDimensions(tex))));
+  if step < 1.2 { return vec4f(textureSampleLevel(tex, smp, v.uv, 0.0).rgb, a); }
+  let p = (dx + dy) * 0.25;
+  let q = (dx - dy) * 0.25;
+  let c = textureSampleLevel(tex, smp, v.uv + p, 0.0).rgb + textureSampleLevel(tex, smp, v.uv - p, 0.0).rgb
+    + textureSampleLevel(tex, smp, v.uv + q, 0.0).rgb + textureSampleLevel(tex, smp, v.uv - q, 0.0).rgb;
+  return vec4f(c * 0.25, a);
 }";
 
 /// Maps a point on the displayed picture (0 to 1) to the guest's unrotated screen.
@@ -135,6 +162,21 @@ pub struct Font {
     pub bold: bool,
 }
 
+/// Something drawn from its own texture, in between the boxes.
+#[derive(Clone, Copy)]
+enum Layer {
+    Guest,
+    Picture(usize),
+}
+
+struct Picture {
+    name: String,
+    /// Changes when the file does.
+    stamp: std::time::SystemTime,
+    size: (u32, u32),
+    bind: wgpu::BindGroup,
+}
+
 struct Guest {
     texture: wgpu::Texture,
     bind: wgpu::BindGroup,
@@ -157,6 +199,11 @@ pub struct Gfx {
     atlas_bind: wgpu::BindGroup,
     guest: Option<Guest>,
     list: Vec<Quad>,
+    /// Where in `list` the other layers come in.
+    cuts: Vec<(usize, Layer)>,
+    place: (Rect, u8, f32),
+    pictures: Vec<Picture>,
+    icons: HashMap<(usize, u32), Option<Glyph>>,
     fonts: FontSystem,
     swash: SwashCache,
     glyphs: HashMap<cosmic_text::CacheKey, Option<Glyph>>,
@@ -300,7 +347,12 @@ impl Gfx {
             &[Some(quad_layout)],
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
-        let guest_pipe = pipe("guest_vs", "guest_fs", &[], None);
+        let guest_pipe = pipe(
+            "guest_vs",
+            "guest_fs",
+            &[],
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         let buffer = |size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -337,6 +389,10 @@ impl Gfx {
             atlas_bind,
             guest: None,
             list: Vec::with_capacity(MAX_QUADS),
+            cuts: Vec::with_capacity(64),
+            place: (Rect::new(0.0, 0.0, 0.0, 0.0), 0, 0.0),
+            pictures: Vec::new(),
+            icons: HashMap::new(),
             fonts: fonts(),
             swash: SwashCache::new(),
             glyphs: HashMap::new(),
@@ -355,10 +411,19 @@ impl Gfx {
     }
 
     pub fn fill(&mut self, r: Rect, radius: f32, color: Color) {
-        self.push(r, [0.0; 4], color, [radius, 0.0, 0.0, 0.0]);
+        self.push(r, color, color, [radius, 0.0, 0.0, 0.0]);
+    }
+    /// A box whose colour runs from the upper left to the lower right corner.
+    pub fn gradient(&mut self, r: Rect, radius: f32, from: Color, to: Color) {
+        self.push(r, to, from, [radius, 0.0, 0.0, 0.0]);
+    }
+    /// A soft shadow or glow around `r`.
+    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, color: Color) {
+        let big = Rect::new(r.x - blur, r.y - blur, r.w + 2.0 * blur, r.h + 2.0 * blur);
+        self.push(big, color, color, [radius, 0.0, 0.0, blur]);
     }
     pub fn outline(&mut self, r: Rect, radius: f32, width: f32, color: Color) {
-        self.push(r, [0.0; 4], color, [radius, 0.0, width, 0.0]);
+        self.push(r, color, color, [radius, 0.0, width, 0.0]);
     }
     fn push(&mut self, r: Rect, uv: [f32; 4], color: Color, params: [f32; 4]) {
         if self.list.len() < MAX_QUADS {
@@ -369,6 +434,97 @@ impl Gfx {
                 params,
             });
         }
+    }
+
+    /// Draws an icon from `crate::icons`, `size` pixels wide, in the middle of `r`.
+    pub fn icon(&mut self, r: Rect, path: &'static str, size: f32, color: Color) {
+        let px = size.round() as u32;
+        let key = (path.as_ptr() as usize, px);
+        let known = self.icons.get(&key).copied();
+        let glyph = known.unwrap_or_else(|| {
+            let k = px as f32 / 24.0;
+            let (alpha, at) = zeno::Mask::new(path)
+                .transform(Some(zeno::Transform::scale(k, k)))
+                .render();
+            let g = self.store(at.width, at.height, (at.left, at.top), &alpha);
+            self.icons.insert(key, g);
+            g
+        });
+        if let Some(g) = glyph {
+            let x = (r.x + (r.w - px as f32) / 2.0).round() + g.offset[0];
+            let y = (r.y + (r.h - px as f32) / 2.0).round() + g.offset[1];
+            let place = Rect::new(x, y, g.size[0], g.size[1]);
+            self.push(place, g.uv, color, [0.0, 1.0, 0.0, 0.0]);
+        }
+    }
+
+    /// Draws a PNG file, cropped to fill `r`. Returns false when there is none.
+    /// Reads the file again only after it changed; for windows that draw rarely.
+    pub fn picture(&mut self, r: Rect, radius: f32, path: &std::path::Path) -> bool {
+        let Some(stamp) = std::fs::metadata(path).and_then(|m| m.modified()).ok() else {
+            return false;
+        };
+        let name = path.to_string_lossy();
+        let at = self.pictures.iter().position(|p| p.name == name);
+        let at = match at {
+            Some(i) if self.pictures[i].stamp == stamp => i,
+            _ => {
+                let Some((size, rgba)) = read_png(path) else {
+                    return false;
+                };
+                let t = texture(
+                    &self.device,
+                    size.0,
+                    size.1,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                );
+                self.queue.write_texture(
+                    t.as_image_copy(),
+                    &rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(size.0 * 4),
+                        rows_per_image: None,
+                    },
+                    t.size(),
+                );
+                let bind = bind(&self.device, &self.layout, &self.globals, &t, &self.sampler);
+                let new = Picture {
+                    name: name.into_owned(),
+                    stamp,
+                    size,
+                    bind,
+                };
+                if let Some(i) = at {
+                    self.pictures[i] = new;
+                    i
+                } else {
+                    self.pictures.push(new);
+                    self.pictures.len() - 1
+                }
+            }
+        };
+        let (w, h) = self.pictures[at].size;
+        let (have, want) = (w as f32 / h as f32, r.w / r.h);
+        let (cx, cy) = if have > want {
+            ((1.0 - want / have) / 2.0, 0.0)
+        } else {
+            (0.0, (1.0 - have / want) / 2.0)
+        };
+        self.cuts.push((self.list.len(), Layer::Picture(at)));
+        self.push(
+            r,
+            [cx, cy, 1.0 - cx, 1.0 - cy],
+            [1.0; 4],
+            [radius, 2.0, 0.0, 0.0],
+        );
+        true
+    }
+
+    /// Draws the Android screen, turned by quarter turns, over everything drawn so far.
+    pub fn guest(&mut self, r: Rect, turns: u8, radius: f32) {
+        self.place = (r, turns, radius);
+        self.cuts.push((self.list.len(), Layer::Guest));
     }
 
     fn line(&mut self, text: &str, font: Font) -> &Line {
@@ -427,55 +583,60 @@ impl Gfx {
         }
         let image = self.swash.get_image_uncached(&mut self.fonts, key);
         let g = image.and_then(|i| {
-            let (w, h) = (i.placement.width, i.placement.height);
-            if w == 0 || h == 0 || w >= ATLAS {
-                return None;
-            }
             let alpha: Vec<u8> = match i.content {
                 SwashContent::Mask => i.data,
                 _ => i.data.iter().skip(3).step_by(4).copied().collect(),
             };
-            let (mut x, mut y, mut row) = self.shelf;
-            if x + w + 1 > ATLAS {
-                (x, y, row) = (1, y + row + 1, 0);
-            }
-            if y + h + 1 > ATLAS {
-                return None;
-            }
-            self.shelf = (x + w + 1, y, row.max(h));
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.atlas,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x, y, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &alpha,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(w),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            let s = ATLAS as f32;
-            Some(Glyph {
-                uv: [
-                    x as f32 / s,
-                    y as f32 / s,
-                    (x + w) as f32 / s,
-                    (y + h) as f32 / s,
-                ],
-                size: [w as f32, h as f32],
-                offset: [i.placement.left as f32, -i.placement.top as f32],
-            })
+            let p = i.placement;
+            self.store(p.width, p.height, (p.left, -p.top), &alpha)
         });
         self.glyphs.insert(key, g);
         g
+    }
+
+    /// Puts a small picture made of coverage values into the atlas.
+    fn store(&mut self, w: u32, h: u32, (left, top): (i32, i32), alpha: &[u8]) -> Option<Glyph> {
+        if w == 0 || h == 0 || w >= ATLAS {
+            return None;
+        }
+        let (mut x, mut y, mut row) = self.shelf;
+        if x + w + 1 > ATLAS {
+            (x, y, row) = (1, y + row + 1, 0);
+        }
+        if y + h + 1 > ATLAS {
+            return None;
+        }
+        self.shelf = (x + w + 1, y, row.max(h));
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            alpha,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let s = ATLAS as f32;
+        Some(Glyph {
+            uv: [
+                x as f32 / s,
+                y as f32 / s,
+                (x + w) as f32 / s,
+                (y + h) as f32 / s,
+            ],
+            size: [w as f32, h as f32],
+            offset: [left as f32, top as f32],
+        })
     }
 
     pub fn text_width(&mut self, text: &str, font: Font) -> f32 {
@@ -565,13 +726,8 @@ impl Gfx {
         );
     }
 
-    /// Draws everything queued since the last call. `guest` places the Android screen under the UI.
-    pub fn present(
-        &mut self,
-        clear: Color,
-        guest: Option<(Rect, u8)>,
-        shot: Option<&std::path::Path>,
-    ) -> io::Result<()> {
+    /// Draws everything queued since the last call.
+    pub fn present(&mut self, clear: Color, shot: Option<&std::path::Path>) -> io::Result<()> {
         use wgpu::CurrentSurfaceTexture as C;
         let target = match self.surface.get_current_texture() {
             C::Success(t) => t,
@@ -589,12 +745,12 @@ impl Gfx {
             }
             _ => return self.skip(),
         };
-        let (rect, turns) = guest.unwrap_or((Rect::new(0.0, 0.0, 0.0, 0.0), 0));
+        let (rect, turns, radius) = self.place;
         let globals = [
             self.size.0 as f32,
             self.size.1 as f32,
             f32::from(turns),
-            0.0,
+            radius,
             rect.x,
             rect.y,
             rect.w,
@@ -624,15 +780,34 @@ impl Gfx {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let (Some(_), Some(g)) = (guest, &self.guest) {
-                pass.set_pipeline(&self.guest_pipe);
-                pass.set_bind_group(0, &g.bind, &[]);
-                pass.draw(0..4, 0..1);
-            }
-            pass.set_pipeline(&self.quad_pipe);
-            pass.set_bind_group(0, &self.atlas_bind, &[]);
             pass.set_vertex_buffer(0, self.quads.slice(..));
-            pass.draw(0..4, 0..self.list.len() as u32);
+            let boxes = |pass: &mut wgpu::RenderPass, from: usize, to: usize| {
+                if to > from {
+                    pass.set_pipeline(&self.quad_pipe);
+                    pass.set_bind_group(0, &self.atlas_bind, &[]);
+                    pass.draw(0..4, from as u32..to as u32);
+                }
+            };
+            let mut from = 0;
+            for &(at, layer) in &self.cuts {
+                boxes(&mut pass, from, at);
+                from = at;
+                match (layer, &self.guest) {
+                    (Layer::Picture(i), _) => {
+                        pass.set_pipeline(&self.quad_pipe);
+                        pass.set_bind_group(0, &self.pictures[i].bind, &[]);
+                        pass.draw(0..4, at as u32..at as u32 + 1);
+                        from = at + 1;
+                    }
+                    (Layer::Guest, Some(g)) => {
+                        pass.set_pipeline(&self.guest_pipe);
+                        pass.set_bind_group(0, &g.bind, &[]);
+                        pass.draw(0..4, 0..1);
+                    }
+                    (Layer::Guest, None) => {}
+                }
+            }
+            boxes(&mut pass, from, self.list.len());
         }
         let read = shot
             .filter(|_| self.config.usage.contains(wgpu::TextureUsages::COPY_SRC))
@@ -651,6 +826,7 @@ impl Gfx {
 
     fn end_frame(&mut self) {
         self.list.clear();
+        self.cuts.clear();
         self.frame_no += 1;
         if self.frame_no % 600 == 0 {
             // Forget text that has not been shown for a while, such as old counters.
@@ -746,6 +922,16 @@ fn bind(
             },
         ],
     })
+}
+
+/// Size and RGBA pixels of a PNG file.
+fn read_png(path: &std::path::Path) -> Option<((u32, u32), Vec<u8>)> {
+    let mut d = png::Decoder::new(io::BufReader::new(std::fs::File::open(path).ok()?));
+    d.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
+    let mut reader = d.read_info().ok()?;
+    let mut data = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut data).ok()?;
+    (info.color_type == png::ColorType::Rgba).then_some(((info.width, info.height), data))
 }
 
 /// Saves 32-bit pixels as an opaque PNG.

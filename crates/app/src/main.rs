@@ -4,6 +4,7 @@ mod cli;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod compat;
 mod gfx;
+mod icons;
 mod keys;
 mod manager_ui;
 mod ui;
