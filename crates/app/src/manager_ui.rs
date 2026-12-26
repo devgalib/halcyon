@@ -263,7 +263,7 @@ impl App {
     fn start(&mut self, name: &str) {
         let spawn = || -> io::Result<Child> {
             let log = std::fs::File::create(self.manager.dir(name).join("window.log"))?;
-            halcyon_vm::helper(std::env::current_exe()?)
+            halcyon_vm::helper(crate::own_program()?)
                 .args(["view", name])
                 .stdin(Stdio::null())
                 .stdout(log.try_clone()?)

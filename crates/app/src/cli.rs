@@ -185,7 +185,7 @@ fn start(m: &Manager, name: &str) -> io::Result<()> {
     }
     let log_path = m.dir(name).join("halcyon.log");
     let log = std::fs::File::create(&log_path)?;
-    let mut cmd = halcyon_vm::helper(std::env::current_exe()?);
+    let mut cmd = halcyon_vm::helper(crate::own_program()?);
     cmd.args(["run", name])
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)

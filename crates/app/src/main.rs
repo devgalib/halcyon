@@ -24,6 +24,23 @@ fn hide_own_console() {
     }
 }
 
+/// The program file, for starting ourselves again. After an update under a running window, Linux
+/// reports the old, deleted file; the new one is at the same place.
+fn own_program() -> std::io::Result<std::path::PathBuf> {
+    let path = std::env::current_exe()?;
+    if cfg!(target_os = "linux") && !path.exists() {
+        return Ok(without_deleted_mark(path));
+    }
+    Ok(path)
+}
+
+fn without_deleted_mark(path: std::path::PathBuf) -> std::path::PathBuf {
+    match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(p) => p.into(),
+        None => path,
+    }
+}
+
 fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     hide_own_console();
@@ -34,5 +51,15 @@ fn main() -> std::process::ExitCode {
             eprintln!("halcyon: {e}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn finds_the_new_program_after_an_update() {
+        let clean = |p: &str| super::without_deleted_mark(p.into());
+        assert_eq!(clean("/a/halcyon (deleted)").to_str(), Some("/a/halcyon"));
+        assert_eq!(clean("/a/halcyon").to_str(), Some("/a/halcyon"));
     }
 }

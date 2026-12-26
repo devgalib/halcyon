@@ -4,6 +4,9 @@ Follows [Keep a Changelog](https://keepachangelog.com) and [Semantic Versioning]
 
 ## [Unreleased]
 
+### Fixed
+- Phones could not be started from a window that was open during an update ("No such file or directory")
+
 ## [0.1.0] - 2026-12-27
 First public version.
 

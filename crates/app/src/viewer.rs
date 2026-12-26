@@ -401,7 +401,7 @@ fn start_again(dir: &std::path::Path, was_ready: bool) -> io::Result<()> {
     }
     // Keeps the reason for the restart, because the next start replaces this file.
     let _ = std::fs::rename(dir.join("kernel.log"), dir.join("kernel-before.log"));
-    let mut again = halcyon_vm::helper(std::env::current_exe()?);
+    let mut again = halcyon_vm::helper(crate::own_program()?);
     again
         .args(std::env::args_os().skip(1))
         .env(COUNT, failed.to_string());
