@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Source this: keeps build output, caches and temp files in .local/, and the toolchain too if it is there.
 _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export HALCYON_ROOT="$_root"

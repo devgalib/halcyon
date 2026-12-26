@@ -8,5 +8,5 @@ for a in "$@"; do
 done
 unset LD_PRELOAD LD_LIBRARY_PATH
 # Wine cannot wait for Linux programs, so the launcher waits for this file.
-trap 'echo done > "$QEMU_DONE"' EXIT
+trap 'echo "done" > "$QEMU_DONE"' EXIT
 /usr/bin/qemu-system-x86_64 "${args[@]}"
