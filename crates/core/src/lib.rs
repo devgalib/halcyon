@@ -7,3 +7,4 @@ pub mod config;
 pub mod ipc;
 pub mod manager;
 pub mod power;
+pub mod shared;

@@ -807,6 +807,29 @@ impl Viewer {
         }
     }
 
+    /// Copies new files from Android's Download folder to this PC.
+    fn fetch_files(&mut self) {
+        if !self.ready {
+            self.say("Wait until Android has started");
+            return;
+        }
+        let dir = match self.output_dir("shared") {
+            Ok(d) => d.join(&self.instance.name),
+            Err(e) => return self.say(e.to_string()),
+        };
+        self.say("Copying files from Download\u{2026}");
+        self.background(move |cid| {
+            std::fs::create_dir_all(&dir)?;
+            let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+            let at = format!("\u{2026}/shared/{folder}");
+            Ok(match halcyon_core::shared::fetch(cid, &dir)? {
+                0 => "No new files in Download".into(),
+                1 => format!("1 file copied to {at}"),
+                n => format!("{n} files copied to {at}"),
+            })
+        });
+    }
+
     fn dropped(&mut self, path: PathBuf) {
         let name = path
             .file_name()
@@ -921,6 +944,7 @@ impl Viewer {
             "stats" => self.overlay = !self.overlay,
             "fullscreen" => self.toggle_fullscreen(),
             "paste" => self.clip(Clip::Paste),
+            "files" => self.fetch_files(),
             _ => return Err(format!("unknown action {name}")),
         }
         self.redraw();
@@ -1295,6 +1319,7 @@ fn draw_bar(u: &mut Ui, r: Rect, v: &Viewer, clicked: &mut Option<&'static str>)
         ("Photo", "screenshot"),
         (recording, "record"),
         ("Paste", "paste"),
+        ("Files", "files"),
         ("", ""),
         (if v.editor.is_some() { "Save" } else { "Keys" }, "keys"),
         (macro_label, "macro"),
