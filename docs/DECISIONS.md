@@ -20,3 +20,8 @@
 18. **llvm-mingw cross-compiles `halcyon.exe`**, with a static runtime, so users need no extra DLLs.
 19. **Noto Sans is bundled** as a fallback for PCs without fonts.
 20. **No ARM translation.** The known ones are proprietary.
+21. **The modern look is downloaded, not bundled.** Its apps are GPL, MPL and Apache-2.0 programs from F-Droid and GitHub with fixed checksums. Setup runs once per instance, as root in the guest, and restarts Android's interface.
+22. **Red and blue are exchanged on our side.** Android writes red first into a screen it declares blue-first; its `display_framebuffer_format` setting changes nothing.
+23. **APKs are copied, then installed.** Streaming a 140 MB file into Android 14's installer hung.
+24. **Phones are 1080x2400 by default**, with rounded corners, and Android's own camera-hole layout keeps the clock clear of them.
+25. **Icons are Google's Material Icons as path text**, drawn once into the glyph atlas by `zeno`, which cosmic-text already uses.

@@ -3,6 +3,7 @@
 An open-source Android emulator for PCs, written in Rust. Android runs in a virtual machine with
 hardware virtualization and, on Linux, draws with your graphics card.
 
+- A modern Android out of the box: current home screen, themed icons, dark theme, wallpaper and everyday apps, all free software
 - Several instances at once, each with its own Android version, processor, memory, screen and speed limit
 - Key mapping with one profile per app, gamepads, macros
 - Drag and drop for apps and files, shared clipboard, sound, internet

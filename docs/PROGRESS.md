@@ -5,6 +5,7 @@ Resume: `cd /datadrive/projects/emulator && source scripts/env.sh`, then read th
 - [x] M1 to M9: Linux version complete, see [BENCHMARKS.md](BENCHMARKS.md)
 - [x] M10 Windows: builds, runs under Wine; untested on real Windows
 - [x] M11 packages (`scripts/package.sh`), guides
+- [x] Modern look: home screen, icons, apps, new windows, correct colours
 
 What is untested or limited: [BLOCKERS.md](BLOCKERS.md).
 

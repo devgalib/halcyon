@@ -13,49 +13,65 @@
 3. Install QEMU for Windows (linked from qemu.org) into its usual folder.
 4. Start `halcyon.exe`.
 
-Then open **Setup check**. It names everything that is missing and how to fix it.
+Then open **PC check**. It names everything that is missing and how to fix it.
 
 ## First start
 1. **Android versions**: choose one and press Install. The first one downloads 2.0 to 2.3 GB from
    Google's Android build server, later ones less, and checks it. The download continues where it stopped.
-2. **Instances → New**, then **Start**. The first start takes about 15 to 25 seconds, later ones less.
+2. **My phones → New phone**, then **Start**. The very first start takes about a minute, because it also sets up
+   the modern look; later ones take about 10 seconds.
+
+## The modern look
+Google's test images carry only Android's plain sample apps. On the first start, Halcyon replaces them with a
+current home screen (Lawnchair), matching icons, a dark theme, a wallpaper and everyday apps: Fennec (Firefox),
+F-Droid, and Fossify Gallery, Calendar, Clock, Calculator and Music. All are free software. The 263 MB are
+downloaded once per PC from F-Droid and the makers' GitHub pages, and checked.
+
+Phones made with an earlier version get it at their next start; their own apps and data stay. To go back, turn
+off **Modern look** and start the phone again. Home screen settings: long-press an empty spot.
+
+**There is no Google Play.** Google licenses it, so Halcyon cannot include it. F-Droid is the app store, and APK
+files can be dropped on the window.
 
 | Version | Graphics on Linux | Choose it for |
 |---|---|---|
 | Android 17 | GPU | Everything, unless an app is 32-bit |
-| Android 14 | Software, about 30 FPS | 32-bit x86 apps |
+| Android 14 | Software, about 30 FPS; use the screen "Phone, light" | 32-bit x86 apps |
 
-## Instance settings
-Click an instance to change it. Changes apply at the next start.
-- **Eco in background**: a window without focus gives memory back and uses at most two processor threads.
-- **Lean Android**: turns off phone-only services such as calls and messages. Reversible.
+## Phone settings
+Click a phone to change it. Changes apply at the next start.
+- **Save power in background**: a window without focus gives memory back and uses at most two processor threads.
+- **Without phone-only parts**: turns off phone-only services such as calls and messages. Reversible.
 - **GPU graphics**: turn it off only if the picture is wrong.
-- **Clone** copies an instance with its apps. **Delete** cannot be undone.
+- **Zoom**: more dpi means larger text and buttons.
+- The two buttons at the top copy the phone with its apps, or delete it, which cannot be undone.
 
 ## In the Android window
+Point at a button on the right to read what it does. The names below are those hints.
+
 | Action | How |
 |---|---|
 | Install an app | Drop an `.apk` file on the window |
 | Send a file | Drop it on the window; it goes to Android's Download folder |
-| Get files back | **Files** copies Android's Download folder to `shared/<instance>` in the data folder |
-| Clipboard | Shared when you enter or leave the window; **Paste** types it |
-| Screenshot, recording | **Photo**, **Record** (recording needs `ffmpeg`) |
-| Rotate, full screen | **Rotate**, **Full** or F11 |
-| Speed and memory display | **Stats** or F9 |
+| Get files back | **Get files from Android** copies Android's Download folder to `shared/<instance>` in the data folder |
+| Clipboard | Shared when you enter or leave the window; **Paste text from this PC** types it |
+| Screenshot, recording | **Take a screenshot**, **Record a video** (recording needs `ffmpeg`) |
+| Rotate, full screen | **Turn the screen**, **Full screen** or F11 |
+| Speed and memory display | **Speed and memory** or F9 |
 | Sound on or off | F7 |
 | Mouse look on or off | F8 |
 | Key mapping on or off | F10 |
 
 ## Key mapping
-1. Open the app or game, press **Keys**.
+1. Open the app or game, press **Set up game keys**.
 2. Choose **Tap**, **Stick** (W A S D), **Aim** (mouse look) or **Swipe**, and click the screen there.
 3. Press the key, mouse button or gamepad button to use. Drag a marker to move it; **Delete** removes it.
-4. Press **Save**. The profile loads by itself whenever that app is in front.
+4. Press **Save the keys**. The profile loads by itself whenever that app is in front.
 
 Without a profile, a gamepad's buttons act as Android's arrow, OK and Back keys.
 
 ## Macros
-**Macro** starts and ends a recording of touches; **Play** repeats it.
+**Record a macro** starts and ends a recording of touches; **Play the macro** repeats it.
 
 ## Where things are
 Data folder: `~/.local/share/halcyon` on Linux, `%LOCALAPPDATA%\Halcyon` on Windows. Set `HALCYON_DATA`
@@ -66,7 +82,8 @@ to move it, for example to a bigger drive. It holds instances, Android versions,
 Everything also works without the window: `halcyon help`.
 
 ## If something goes wrong
-- An instance does not start: open Setup check, then read `window.log` and `vmm.log` in
+- A phone does not start: open PC check, then read `window.log` and `vmm.log` in
   `instances/<name>` in the data folder. `halcyon set <name> debug_log=true` adds Android's own log.
+- The modern look is missing: it needs the internet once. Start the phone again when it is there.
 - The PC becomes slow: close programs or lower the instance's memory.
 - An app will not install: it is probably ARM-only, or needs a newer Android version.
