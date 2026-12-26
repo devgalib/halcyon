@@ -1,6 +1,6 @@
 //! Reads and writes Android's clipboard through its system service.
 //!
-//! Android has no clipboard shell command, so this speaks the service's own data format (checked on Android 17).
+//! Android has no clipboard shell command, so this speaks the service's own data format (checked on Android 14 and 17).
 //! If a later version changes the format, reading returns an error instead of wrong text.
 use crate::adb::Adb;
 use std::fmt::Write;
@@ -13,8 +13,21 @@ const GET: u32 = 4;
 pub const MAX_TEXT: usize = 64 * 1024;
 const CALLER: &str = "s16 com.android.shell i32 -1 i32 0 i32 0";
 
+/// API level of the last version with the shorter format.
+const SHORT_FORMAT: u32 = 34;
+
+fn is_short(cid: u32) -> io::Result<bool> {
+    let api = Adb::connect(cid, Duration::from_secs(10))?.shell("getprop ro.build.version.sdk")?;
+    Ok(api
+        .text()
+        .trim()
+        .parse()
+        .is_ok_and(|v: u32| v <= SHORT_FORMAT))
+}
+
 pub fn set(cid: u32, text: &str) -> io::Result<()> {
-    let out = Adb::connect(cid, Duration::from_secs(10))?.shell(&set_command(text)?)?;
+    let command = set_command(text, is_short(cid)?)?;
+    let out = Adb::connect(cid, Duration::from_secs(10))?.shell(&command)?;
     match words(&out.text()).first() {
         Some(0) => Ok(()),
         _ => Err(io::Error::other("Android refused the clipboard text")),
@@ -25,10 +38,10 @@ pub fn set(cid: u32, text: &str) -> io::Result<()> {
 pub fn get(cid: u32) -> io::Result<Option<String>> {
     let command = format!("service call clipboard {GET} {CALLER}");
     let out = Adb::connect(cid, Duration::from_secs(10))?.shell(&command)?;
-    Ok(parse(&words(&out.text())))
+    Ok(parse(&words(&out.text()), is_short(cid)?))
 }
 
-fn set_command(text: &str) -> io::Result<String> {
+fn set_command(text: &str, short: bool) -> io::Result<String> {
     if text.len() > MAX_TEXT {
         return Err(io::Error::other(
             "this text is too long to share with Android (limit 64 KB)",
@@ -48,17 +61,21 @@ fn set_command(text: &str) -> io::Result<String> {
         .collect();
     mime.resize(24, 0);
     le_words(&mime).for_each(&mut put);
-    // No extras, time stamp, not styled, not classified, no confidences, remaining flags.
-    [-1, 0, 0, 0, 3, 0, 0, 0, 0, -1, 0]
-        .into_iter()
-        .for_each(&mut put);
+    // No extras, time stamp, not styled, not classified, no confidences.
+    [-1, 0, 0, 0, 3, 0].into_iter().for_each(&mut put);
+    if !short {
+        [0, 0, 0, -1].into_iter().for_each(&mut put);
+    }
+    // No icon.
+    put(0);
     // One item with plain text.
     [1, 1, text.len() as i32].into_iter().for_each(&mut put);
     let mut bytes = text.as_bytes().to_vec();
     bytes.resize((text.len() + 1).next_multiple_of(4), 0);
     le_words(&bytes).for_each(&mut put);
-    // No HTML, intent, link, activity or text links.
-    [-1, 0, 0, 0, 0, 0].into_iter().for_each(&mut put);
+    // No HTML, intent, link, activity or text links; newer versions also have an intent sender.
+    put(-1);
+    (0..if short { 4 } else { 5 }).for_each(|_| put(0));
     c.push(' ');
     c.push_str(CALLER);
     Ok(c)
@@ -119,7 +136,7 @@ impl Reader<'_> {
     }
 }
 
-fn parse(w: &[u32]) -> Option<String> {
+fn parse(w: &[u32], short: bool) -> Option<String> {
     let mut r = Reader(w);
     // No exception, value present.
     if (r.next()?, r.next()?) != (0, 1) {
@@ -137,7 +154,7 @@ fn parse(w: &[u32]) -> Option<String> {
     r.bundle()?;
     r.skip_bytes(4 * 4)?;
     r.bundle()?;
-    r.skip_bytes(5 * 4)?;
+    r.skip_bytes(if short { 1 } else { 5 } * 4)?;
     if r.next()? == 0 || r.next()? > 1 {
         return None;
     }
@@ -161,13 +178,16 @@ mod tests {
 
     #[test]
     fn reads_a_real_reply() {
-        assert_eq!(parse(&words(DUMP)).as_deref(), Some("Hi 5"));
+        assert_eq!(parse(&words(DUMP), false).as_deref(), Some("Hi 5"));
     }
 
     #[test]
     fn written_text_reads_back() {
-        for text in ["", "abc", "সালাম 👋", "a'b\n$(c)"] {
-            let c = set_command(text).unwrap();
+        for (text, short) in ["", "abc", "সালাম 👋", "a'b\n$(c)"]
+            .into_iter()
+            .flat_map(|t| [(t, false), (t, true)])
+        {
+            let c = set_command(text, short).unwrap();
             let c = c.strip_suffix(CALLER).unwrap();
             let mut w = vec![0];
             w.extend(
@@ -176,16 +196,16 @@ mod tests {
                     .filter(|v| *v != "i32")
                     .map(|v| v.parse::<i32>().unwrap() as u32),
             );
-            assert_eq!(parse(&w).as_deref(), Some(text));
+            assert_eq!(parse(&w, short).as_deref(), Some(text));
         }
     }
 
     #[test]
     fn damaged_replies_give_nothing() {
         let all = words(DUMP);
-        (0..26).for_each(|n| assert_eq!(parse(&all[..n]), None));
+        (0..26).for_each(|n| assert_eq!(parse(&all[..n], false), None));
         assert_eq!(
-            parse(&words("Result: Parcel(ffffffff 00000000 '....')")),
+            parse(&words("Result: Parcel(ffffffff 00000000 '....')"), false),
             None
         );
     }

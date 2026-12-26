@@ -21,6 +21,8 @@ pub struct Version {
     pub id: &'static str,
     pub title: &'static str,
     pub note: &'static str,
+    /// Whether its graphics driver works with the current virtual machine program.
+    pub gpu: bool,
     pub image: Download,
 }
 
@@ -29,6 +31,7 @@ pub const VERSIONS: &[Version] = &[
         id: "android-17",
         title: "Android 17 (API 37)",
         note: "Newest. 64-bit apps only.",
+        gpu: true,
         image: Download {
             url: "https://ci.android.com/builds/submitted/17174557/aosp_cf_x86_64_only_phone-userdebug/latest/raw/aosp_cf_x86_64_only_phone-img-17174557.zip",
             file: "aosp_cf_x86_64_only_phone-img-17174557.zip",
@@ -39,7 +42,8 @@ pub const VERSIONS: &[Version] = &[
     Version {
         id: "android-14",
         title: "Android 14 (API 34)",
-        note: "Runs 32-bit and 64-bit apps.",
+        note: "Runs 32-bit and 64-bit apps, without GPU acceleration.",
+        gpu: false,
         image: Download {
             url: "https://ci.android.com/builds/submitted/17174556/aosp_cf_x86_64_phone-userdebug/latest/raw/aosp_cf_x86_64_phone-img-17174556.zip",
             file: "aosp_cf_x86_64_phone-img-17174556.zip",

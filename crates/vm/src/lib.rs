@@ -24,6 +24,8 @@ pub struct VmSpec {
     pub data_disk: PathBuf,
     /// Whether this Android version needs its key storage on the host.
     pub host_keys: bool,
+    /// Draw with the processor inside Android instead of using the host's GPU.
+    pub software_graphics: bool,
     /// Guest address for adb over vsock.
     pub cid: u32,
     pub cpus: u32,

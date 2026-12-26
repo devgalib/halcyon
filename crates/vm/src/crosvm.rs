@@ -47,7 +47,16 @@ impl Backend for Crosvm {
                 "rgba".into(),
             ),
             ("androidboot.hardware.egl".into(), "angle".into()),
-            ("androidboot.hardware.vulkan".into(), "ranchu".into()),
+            (
+                "androidboot.hardware.vulkan".into(),
+                // SwiftShader inside Android, or the host's GPU.
+                if spec.software_graphics {
+                    "pastel"
+                } else {
+                    "ranchu"
+                }
+                .into(),
+            ),
             (
                 "androidboot.hardware.gltransport".into(),
                 "virtio-gpu-asg".into(),
@@ -103,6 +112,10 @@ impl Backend for Crosvm {
                 &spec.run_dir,
                 &spec.name,
             )?);
+        }
+        // The program adds to these files; only the last start is of interest.
+        for log in ["kernel.log", "logcat.log"] {
+            File::create(spec.dir.join(log))?;
         }
         let mut cmd = command(spec, &control, net.as_deref());
         let log = File::create(spec.dir.join("vmm.log"))?;
@@ -210,8 +223,12 @@ fn command(spec: &VmSpec, control: &Path, net: Option<&Path>) -> Command {
         p(&spec.data_disk)
     ));
     c.arg("--gpu").arg(format!(
-        "backend=gfxstream,gles=false,vulkan=true,context-types=gfxstream-vulkan:gfxstream-composer,\
-         displays=[[mode=windowed[{},{}],dpi=[{d},{d}],refresh-rate={}]]{}",
+        "{},displays=[[mode=windowed[{},{}],dpi=[{d},{d}],refresh-rate={}]]{}",
+        if spec.software_graphics {
+            "backend=2d"
+        } else {
+            "backend=gfxstream,gles=false,vulkan=true,context-types=gfxstream-vulkan:gfxstream-composer"
+        },
         spec.width, spec.height, spec.fps,
         // For developers: extra crosvm GPU options, starting with a comma.
         std::env::var("HALCYON_GPU_OPTIONS").unwrap_or_default(),
@@ -364,11 +381,27 @@ impl Running {
 
 /// Sends a command to a running crosvm, for example `["stop"]`.
 pub fn control(tools: &Path, socket: &Path, args: &[&str]) -> io::Result<()> {
-    let out = base_command(tools)
+    let mut child = base_command(tools)
         .args(args)
         .arg(socket)
         .stdin(Stdio::null())
-        .output()?;
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // A machine that hangs never answers.
+    let end = Instant::now() + Duration::from_secs(5);
+    while child.try_wait()?.is_none() {
+        if Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the virtual machine does not react",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = child.wait_with_output()?;
     if out.status.success() {
         return Ok(());
     }
@@ -378,6 +411,30 @@ pub fn control(tools: &Path, socket: &Path, args: &[&str]) -> io::Result<()> {
         args.join(" "),
         text.lines().last().unwrap_or("no details")
     )))
+}
+
+/// Ends a machine that no longer reacts, like pulling the plug. Only touches the process that was
+/// started with exactly this control socket.
+pub fn kill(socket: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    for entry in std::fs::read_dir("/proc")?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let Ok(line) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<&[u8]> = line.split(|b| *b == 0).collect();
+        let ours = args[0].ends_with(b"/crosvm")
+            && args.contains(&b"run".as_slice())
+            && args
+                .windows(2)
+                .any(|w| w[0] == b"-s" && w[1] == socket.as_os_str().as_bytes());
+        if let (true, Some(pid)) = (ours, rustix::process::Pid::from_raw(pid)) {
+            rustix::process::kill_process(pid, rustix::process::Signal::KILL)?;
+        }
+    }
+    Ok(())
 }
 
 impl Vm for Running {

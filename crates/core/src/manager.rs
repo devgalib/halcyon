@@ -201,6 +201,12 @@ impl Manager {
                 config.image
             )));
         }
+        if !crate::catalog::tools_installed(self) {
+            return Err(fail(format!(
+                "the virtual machine program is missing; run `halcyon install-android {}`",
+                config.image
+            )));
+        }
         let spec = VmSpec {
             name: name.into(),
             run_dir: self.run_dir.clone(),
@@ -211,6 +217,8 @@ impl Manager {
             system_disk: base.disk(),
             data_disk: dir.join("data.img"),
             host_keys: base.needs_host_keys(),
+            software_graphics: !config.gpu
+                || crate::catalog::version(&config.image).is_some_and(|v| !v.gpu),
             cid: config.cid,
             cpus: config.cpus,
             memory_mib: config.memory_mib,
@@ -276,11 +284,19 @@ impl Manager {
             std::thread::sleep(Duration::from_millis(100));
         }
         #[cfg(target_os = "linux")]
-        halcyon_vm::crosvm::control(
-            &crate::catalog::tools_dir(self),
-            &self.run_dir.join(format!("{name}-ctl.sock")),
-            &["stop"],
-        )?;
+        {
+            let socket = self.run_dir.join(format!("{name}-ctl.sock"));
+            let tools = crate::catalog::tools_dir(self);
+            let quick = Instant::now() + Duration::from_secs(3);
+            if halcyon_vm::crosvm::control(&tools, &socket, &["stop"]).is_ok() {
+                while self.is_running(name) && Instant::now() < quick {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            if self.is_running(name) {
+                halcyon_vm::crosvm::kill(&socket)?;
+            }
+        }
         let end = Instant::now() + Duration::from_secs(5);
         while self.is_running(name) {
             if Instant::now() > end {
