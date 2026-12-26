@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Halcyon
+GenericName=Android Emulator
+Comment=Run Android apps and games on this PC
+Exec=halcyon
+Icon=halcyon
+Terminal=false
+Categories=System;Emulator;
+Keywords=Android;APK;emulator;
+StartupWMClass=halcyon

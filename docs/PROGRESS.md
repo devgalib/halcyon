@@ -2,11 +2,13 @@
 
 Resume: `cd /datadrive/projects/emulator && source scripts/env.sh`, then read this file.
 
-- [x] M1 system check, Rust on the data drive, project skeleton
-- [x] M2 Android 17 (API 37, build 17174557) boots from the command line in crosvm with gfxstream on the Radeon GPU.
-      `sys.boot_completed` after about 18 s wall time on a fresh data disk (one run). Command: `scripts/boot-crosvm.sh t2`,
-      plus a helper answering the sensor console (`hvc18`); without it the system server never finishes booting.
-- [ ] M3 Rust core (in progress)
+- [x] M1 to M9: Linux version complete, see [BENCHMARKS.md](BENCHMARKS.md)
+- [x] M10 Windows: builds, runs under Wine; untested on real Windows
+- [x] M11 packages (`scripts/package.sh`), guides
+
+What is untested or limited: [BLOCKERS.md](BLOCKERS.md).
+
+Ideas for later: file dialogs, more tests on other graphics cards, a GPU path on Windows.
 
 ## Guest facts worth knowing
 - `androidboot.boot_devices` in boot configuration is split on spaces: write `a, b`, not `a,b`.

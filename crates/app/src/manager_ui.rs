@@ -1031,7 +1031,7 @@ impl ApplicationHandler<Event> for App {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let attrs = crate::gfx::window_attributes()
             .with_title("Halcyon")
             .with_inner_size(LogicalSize::new(1040.0, 660.0))
             .with_min_inner_size(LogicalSize::new(860.0, 640.0));

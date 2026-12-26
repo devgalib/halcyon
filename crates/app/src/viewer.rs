@@ -1464,7 +1464,7 @@ impl ApplicationHandler<Event> for Viewer {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
+        let attrs = crate::gfx::window_attributes()
             .with_title(format!("{} \u{2013} Halcyon", self.instance.name))
             .with_inner_size(LogicalSize::new(960.0, 540.0));
         let made = el

@@ -1,6 +1,8 @@
 #[cfg_attr(windows, path = "no_audio.rs")]
 mod audio;
 mod cli;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod compat;
 mod gfx;
 mod keys;
 mod manager_ui;

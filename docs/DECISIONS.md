@@ -9,3 +9,14 @@
 7. **Direct kernel boot, no bootloader.** Our code combines the ramdisks, appends the boot configuration and writes the GPT disks. The official `launch_cvd` was tried and rejected this PC.
 8. **Two disks per instance:** a shared read-only system disk and a small sparse writable disk (misc, frp, metadata, userdata). Android formats the writable one on first boot.
 9. **adb over vsock**, which needs neither root nor guest networking.
+10. **QEMU with VNC on Windows, replacing decision 3.** No ready-made crosvm for Windows was found. VNC is a standard part of QEMU, while the D-Bus display is an optional module. QEMU connects to us, so no port is open to others.
+11. **Android 14 draws in software.** Its GPU driver fails with the current gfxstream host, and older hosts failed too.
+12. **Android 14 is not offered on Windows**, because it needs a key storage service that exists only for Linux.
+13. **Slim tools.** Of the 1.2 GB AOSP host package only the programs and libraries in a fixed list are kept.
+14. **Lean Android is on by default** and only disables phone-only packages, which can be undone.
+15. **Eco mode limits host threads** instead of switching off guest processors, which froze Android.
+16. **`HALCYON_MIRROR`** can replace the download server. Checksums still apply.
+17. **The network card keeps its name** through the official property `ro.vendor.disable_rename_eth0`, added to the ramdisk.
+18. **llvm-mingw cross-compiles `halcyon.exe`**, with a static runtime, so users need no extra DLLs.
+19. **Noto Sans is bundled** as a fallback for PCs without fonts.
+20. **No ARM translation.** The known ones are proprietary.

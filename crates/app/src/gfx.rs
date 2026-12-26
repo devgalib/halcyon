@@ -775,6 +775,25 @@ pub fn write_png(
         .map_err(io::Error::other)
 }
 
+/// What all our windows share: the icon, and the name that links them to the menu entry.
+pub fn window_attributes() -> winit::window::WindowAttributes {
+    let icon = || {
+        let file = std::io::Cursor::new(include_bytes!("../../../packaging/halcyon.png"));
+        let mut reader = png::Decoder::new(file).read_info().ok()?;
+        let mut rgba = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut rgba).ok()?;
+        winit::window::Icon::from_rgba(rgba, info.width, info.height).ok()
+    };
+    let attrs = winit::window::Window::default_attributes().with_window_icon(icon());
+    #[cfg(target_os = "linux")]
+    let attrs = {
+        use winit::platform::{wayland, x11};
+        let attrs = wayland::WindowAttributesExtWayland::with_name(attrs, "halcyon", "halcyon");
+        x11::WindowAttributesExtX11::with_name(attrs, "halcyon", "halcyon")
+    };
+    attrs
+}
+
 /// This PC's fonts, or our own when it has none.
 fn fonts() -> FontSystem {
     let mut fonts = FontSystem::new();
