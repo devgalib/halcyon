@@ -30,6 +30,7 @@ for i in 19 20; do
 done
 export LD_LIBRARY_PATH=$H/lib64
 export LD_PRELOAD=libdrm.so.2
+[ -n "$HALCYON_TRACE" ] && set -x
 exec "$H/bin/x86_64-linux-gnu/crosvm" --extended-status run --disable-sandbox --no-usb \
   --cpus "num-cores=${CPUS:-4}" --mem "size=${MEM:-3072}" --cid $CID -s "$R/control.sock" \
   --block "path=$B/system.img,ro=true,pci-address=00:10.0" --block "path=$R/data.img,pci-address=00:11.0" \

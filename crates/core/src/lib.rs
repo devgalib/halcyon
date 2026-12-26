@@ -1,0 +1,4 @@
+//! Instances, their settings, and the connection to Android running inside them.
+pub mod adb;
+pub mod config;
+pub mod manager;

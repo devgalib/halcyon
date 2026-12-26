@@ -1,0 +1,12 @@
+[package]
+name = "halcyon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+halcyon-core = { path = "../core" }
+halcyon-vm = { path = "../vm" }
+halcyon-input = { path = "../input" }
+halcyon-display = { path = "../display" }
+halcyon-images = { path = "../images" }

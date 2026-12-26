@@ -1,0 +1,417 @@
+//! Creates, starts, stops, clones and deletes instances.
+use crate::adb::Adb;
+use crate::config::{Config, valid_name};
+use halcyon_images::prepare::{Base, create_data_disk};
+use halcyon_vm::{Backend, Vm, VmSpec, default_backend};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const FIRST_CID: u32 = 1000;
+const ADB_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Folder layout: `base/<image>`, `tools/<image>` and `instances/<name>`.
+#[derive(Clone)]
+pub struct Manager {
+    root: PathBuf,
+    run_dir: PathBuf,
+}
+
+pub struct Instance {
+    pub name: String,
+    pub config: Config,
+    pub vm: Box<dyn Vm>,
+    pub spec: VmSpec,
+}
+
+fn fail(msg: impl Into<String>) -> io::Error {
+    io::Error::other(msg.into())
+}
+
+impl Manager {
+    pub fn new(root: PathBuf, run_dir: PathBuf) -> io::Result<Self> {
+        fs::create_dir_all(root.join("instances"))?;
+        fs::create_dir_all(&run_dir)?;
+        Ok(Self { root, run_dir })
+    }
+
+    /// Uses `HALCYON_DATA`, or the user's data folder.
+    pub fn open_default() -> io::Result<Self> {
+        let var = |k: &str| {
+            std::env::var_os(k)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let root = var("HALCYON_DATA")
+            .or_else(|| var("XDG_DATA_HOME").map(|p| p.join("halcyon")))
+            .or_else(|| var("HOME").map(|p| p.join(".local/share/halcyon")))
+            .or_else(|| var("LOCALAPPDATA").map(|p| p.join("Halcyon")))
+            .ok_or_else(|| fail("no data folder found; set HALCYON_DATA"))?;
+        let run = var("XDG_RUNTIME_DIR")
+            .unwrap_or_else(std::env::temp_dir)
+            .join("halcyon");
+        Self::new(root, run)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn dir(&self, name: &str) -> PathBuf {
+        self.root.join("instances").join(name)
+    }
+
+    fn existing(&self, name: &str) -> io::Result<PathBuf> {
+        let dir = self.dir(name);
+        if !valid_name(name) || !dir.join("instance.conf").is_file() {
+            return Err(fail(format!("there is no instance named {name:?}")));
+        }
+        Ok(dir)
+    }
+
+    pub fn list(&self) -> io::Result<Vec<String>> {
+        let mut names: Vec<String> = fs::read_dir(self.root.join("instances"))?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| self.existing(n).is_ok())
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn images(&self) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(self.root.join("base"))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| self.root.join("base").join(n).join("system.img").is_file())
+            .collect();
+        v.sort();
+        v
+    }
+
+    pub fn config(&self, name: &str) -> io::Result<Config> {
+        Config::load(&self.existing(name)?.join("instance.conf"))
+    }
+
+    pub fn save_config(&self, name: &str, config: &Config) -> io::Result<()> {
+        config.save(&self.existing(name)?.join("instance.conf"))
+    }
+
+    fn free_cid(&self) -> io::Result<u32> {
+        let used: Vec<u32> = self
+            .list()?
+            .iter()
+            .filter_map(|n| self.config(n).ok())
+            .map(|c| c.cid)
+            .collect();
+        (FIRST_CID..)
+            .find(|c| !used.contains(c))
+            .ok_or_else(|| fail("too many instances"))
+    }
+
+    pub fn create(&self, name: &str, mut config: Config) -> io::Result<()> {
+        if !valid_name(name) {
+            return Err(fail(
+                "use 1 to 32 letters, digits, dots, dashes or underscores for the name",
+            ));
+        }
+        if !self.images().contains(&config.image) {
+            return Err(fail(format!(
+                "Android image {:?} is not installed",
+                config.image
+            )));
+        }
+        config.cid = self.free_cid()?;
+        let dir = self.dir(name);
+        fs::create_dir(&dir).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                fail(format!("an instance named {name:?} already exists"))
+            }
+            _ => e,
+        })?;
+        create_data_disk(
+            &dir.join("data.img"),
+            u64::from(config.disk_gib) << 30,
+            u64::from(config.cid),
+        )?;
+        config.save(&dir.join("instance.conf"))
+    }
+
+    pub fn is_running(&self, name: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        return halcyon_vm::crosvm::is_locked(&self.dir(name));
+        #[cfg(not(target_os = "linux"))]
+        return false;
+    }
+
+    fn stopped(&self, name: &str) -> io::Result<PathBuf> {
+        let dir = self.existing(name)?;
+        if self.is_running(name) {
+            return Err(fail(format!("stop {name:?} first")));
+        }
+        Ok(dir)
+    }
+
+    pub fn clone_instance(&self, from: &str, to: &str) -> io::Result<()> {
+        let src = self.stopped(from)?;
+        if !valid_name(to) {
+            return Err(fail("the new name is not valid"));
+        }
+        let mut config = self.config(from)?;
+        config.cid = self.free_cid()?;
+        let dst = self.dir(to);
+        fs::create_dir(&dst)
+            .map_err(|_| fail(format!("an instance named {to:?} already exists")))?;
+        copy_sparse(&src.join("data.img"), &dst.join("data.img"))?;
+        config.save(&dst.join("instance.conf"))
+    }
+
+    /// Deletes one stopped instance, removing only files this program creates.
+    pub fn delete(&self, name: &str) -> io::Result<()> {
+        let dir = self.stopped(name)?;
+        for e in fs::read_dir(&dir)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                if e.file_name() == "audio" {
+                    fs::remove_dir_all(e.path())?;
+                }
+            } else {
+                fs::remove_file(e.path())?;
+            }
+        }
+        fs::remove_dir(&dir)
+    }
+
+    pub fn start(&self, name: &str, display_socket: Option<PathBuf>) -> io::Result<Instance> {
+        let dir = self.stopped(name)?;
+        let config = self.config(name)?;
+        let base = Base {
+            dir: self.root.join("base").join(&config.image),
+        };
+        if !base.disk().is_file() {
+            return Err(fail(format!(
+                "Android image {:?} is not installed",
+                config.image
+            )));
+        }
+        let spec = VmSpec {
+            name: name.into(),
+            run_dir: self.run_dir.clone(),
+            tools: self.root.join("tools").join(&config.image),
+            kernel: base.kernel(),
+            initrd: dir.join("initrd"),
+            cmdline: base.cmdline()?,
+            system_disk: base.disk(),
+            data_disk: dir.join("data.img"),
+            cid: config.cid,
+            cpus: config.cpus,
+            memory_mib: config.memory_mib,
+            width: config.width,
+            height: config.height,
+            dpi: config.dpi,
+            fps: config.fps,
+            network: config.network,
+            audio: config.audio,
+            debug_log: config.debug_log,
+            display_socket,
+            dir,
+        };
+        let backend = default_backend();
+        let mut settings: Vec<(String, String)> = [
+            ("androidboot.slot_suffix", "_a"),
+            ("androidboot.force_normal_boot", "1"),
+            ("androidboot.verifiedbootstate", "orange"),
+            ("androidboot.vbmeta.device_state", "unlocked"),
+            ("androidboot.veritymode", "enforcing"),
+            ("androidboot.fstab_suffix", "cf.f2fs.hctr2"),
+            ("androidboot.setupwizard_mode", "DISABLED"),
+            ("androidboot.adb.enabled", "1"),
+            ("androidboot.enable_bootanimation", "1"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+        settings.push((
+            "androidboot.serialno".into(),
+            format!("HALCYON{}", config.cid),
+        ));
+        settings.extend(backend.boot_settings(&spec));
+        base.write_initrd(&spec.initrd, &settings)?;
+        let vm = backend.start(&spec)?;
+        Ok(Instance {
+            name: name.into(),
+            config,
+            vm,
+            spec,
+        })
+    }
+
+    /// Connects to Android in a running instance.
+    pub fn adb(&self, name: &str) -> io::Result<Adb> {
+        Adb::connect(self.config(name)?.cid, ADB_TIMEOUT)
+    }
+
+    /// Asks Android to shut down, then waits for the machine to end. Falls back to a hard stop.
+    pub fn stop(&self, name: &str) -> io::Result<()> {
+        self.existing(name)?;
+        if !self.is_running(name) {
+            return Ok(());
+        }
+        let asked = self
+            .adb(name)
+            .and_then(|a| a.shell("setprop sys.powerctl shutdown,userrequested"));
+        let patience = Duration::from_secs(if asked.is_ok() { 25 } else { 0 });
+        let end = Instant::now() + patience;
+        while Instant::now() < end {
+            if !self.is_running(name) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        #[cfg(target_os = "linux")]
+        halcyon_vm::crosvm::control(
+            &self.root.join("tools").join(self.config(name)?.image),
+            &self.run_dir.join(format!("{name}-ctl.sock")),
+            &["stop"],
+        )?;
+        Ok(())
+    }
+}
+
+impl Instance {
+    pub fn adb(&self) -> io::Result<Adb> {
+        Adb::connect(self.config.cid, ADB_TIMEOUT)
+    }
+
+    /// Waits until Android has finished booting, then applies runtime settings.
+    pub fn wait_ready(&mut self, timeout: Duration) -> io::Result<Duration> {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if !self.vm.is_running() {
+                return Err(fail(format!(
+                    "the virtual machine stopped during boot; see {}",
+                    self.spec.dir.join("vmm.log").display()
+                )));
+            }
+            if boot_completed(self.config.cid) {
+                let took = start.elapsed();
+                if self.config.network {
+                    enable_network(self.config.cid)?;
+                }
+                return Ok(took);
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Err(fail("Android did not finish booting in time"))
+    }
+}
+
+pub fn boot_completed(cid: u32) -> bool {
+    Adb::connect(cid, Duration::from_secs(3))
+        .and_then(|a| a.shell("getprop sys.boot_completed"))
+        .is_ok_and(|o| o.text() == "1")
+}
+
+/// Android reserves the first network card for its simulated Wi-Fi. Giving it an ordinary
+/// Ethernet name lets Android configure it.
+pub fn enable_network(cid: u32) -> io::Result<()> {
+    let out = Adb::connect(cid, ADB_TIMEOUT)?.shell(
+        "[ -e /sys/class/net/eth0 ] || su 0 sh -c 'ip link set buried_eth0 down && \
+         ip link set buried_eth0 name eth0 && ip link set eth0 up'",
+    )?;
+    if out.code != 0 {
+        return Err(fail(format!(
+            "could not enable networking: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Copies a disk without filling its holes; shares blocks when the file system can.
+fn copy_sparse(from: &Path, to: &Path) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut src = fs::File::open(from)?;
+    let mut dst = fs::File::create_new(to)?;
+    let len = src.metadata()?.len();
+    dst.set_len(len)?;
+    #[cfg(target_os = "linux")]
+    if rustix::fs::ioctl_ficlone(&dst, &src).is_ok() {
+        return Ok(());
+    }
+    let mut at = 0;
+    while at < len {
+        #[cfg(target_os = "linux")]
+        let (start, end) = {
+            use rustix::fs::{SeekFrom as S, seek};
+            let Ok(start) = seek(&src, S::Data(at)) else {
+                break;
+            };
+            (start, seek(&src, S::Hole(start))?)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (start, end) = (at, len);
+        src.seek(SeekFrom::Start(start))?;
+        dst.seek(SeekFrom::Start(start))?;
+        io::copy(&mut Read::by_ref(&mut src).take(end - start), &mut dst)?;
+        at = end;
+    }
+    dst.flush()?;
+    dst.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manager(tag: &str) -> Manager {
+        let root = std::env::temp_dir().join(format!("halcyon-test-{tag}-{}", std::process::id()));
+        let image = root.join("base/android-17");
+        fs::create_dir_all(&image).unwrap();
+        fs::write(image.join("system.img"), b"").unwrap();
+        Manager::new(root.clone(), root.join("run")).unwrap()
+    }
+
+    #[test]
+    fn life_cycle() {
+        let m = manager("life");
+        let small = Config {
+            disk_gib: 4,
+            ..Config::default()
+        };
+        m.create("one", small.clone()).unwrap();
+        assert!(m.create("one", small.clone()).is_err());
+        assert!(m.create("../x", small.clone()).is_err());
+        assert!(
+            m.create(
+                "two",
+                Config {
+                    image: "missing".into(),
+                    ..small
+                }
+            )
+            .is_err()
+        );
+        m.clone_instance("one", "two").unwrap();
+        assert_eq!(m.list().unwrap(), ["one", "two"]);
+        assert_ne!(m.config("one").unwrap().cid, m.config("two").unwrap().cid);
+        let (a, b) = (m.dir("one").join("data.img"), m.dir("two").join("data.img"));
+        assert_eq!(
+            fs::metadata(&a).unwrap().len(),
+            fs::metadata(&b).unwrap().len()
+        );
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert!(
+                fs::metadata(&b).unwrap().blocks() * 512 < 1 << 20,
+                "the copy stays sparse"
+            );
+        }
+        assert!(m.delete("..").is_err());
+        m.delete("one").unwrap();
+        m.delete("two").unwrap();
+        assert!(m.list().unwrap().is_empty());
+        fs::remove_dir_all(m.root()).unwrap();
+    }
+}
