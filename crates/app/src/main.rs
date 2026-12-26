@@ -7,6 +7,7 @@ mod gfx;
 mod icons;
 mod keys;
 mod manager_ui;
+mod pick;
 mod ui;
 mod viewer;
 

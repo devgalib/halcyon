@@ -45,6 +45,7 @@ pub enum Event {
     Toast(String, bool),
     Progress(String, String, u32),
     InstallDone(String, Result<(), String>),
+    Chosen(PathBuf),
     Finished(String),
     Command(String, halcyon_core::ipc::Stream),
 }
@@ -104,6 +105,7 @@ enum Act {
     Confirm,
     Cancel,
     Install(String),
+    ChooseImage,
     CancelInstall,
     Recheck,
 }
@@ -302,12 +304,49 @@ impl App {
     }
 
     fn install(&mut self, id: String) {
+        self.long_job(id, catalog::install);
+    }
+
+    /// Lets the user pick an Android image zip without blocking the window.
+    fn choose_image(&self) {
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = match crate::pick::zip("Choose an Android image") {
+                Ok(Some(path)) => proxy.send_event(Event::Chosen(path)),
+                Ok(None) => Ok(()),
+                Err(e) => proxy.send_event(Event::Toast(e.to_string(), true)),
+            };
+        });
+    }
+
+    fn add_image(&mut self, zip: PathBuf) {
+        if self.installing.is_some() {
+            self.say("Wait until the other version is ready", true);
+            return;
+        }
+        let id = (1..)
+            .map(|n| match n {
+                1 => "my-android".to_owned(),
+                n => format!("my-android-{n}"),
+            })
+            .find(|id| !self.images.contains(id))
+            .unwrap_or_default();
+        self.long_job(id, move |m, id, progress| {
+            catalog::import(m, id, &zip, progress)
+        });
+    }
+
+    fn long_job(
+        &mut self,
+        id: String,
+        job: impl FnOnce(&Manager, &str, &mut catalog::Progress) -> io::Result<()> + Send + 'static,
+    ) {
         let cancel = Arc::new(AtomicBool::new(false));
         self.installing = Some((id.clone(), "Starting".into(), 0, cancel.clone()));
         let (m, proxy) = (self.manager.clone(), self.proxy.clone());
         std::thread::spawn(move || {
             let mut last = (String::new(), u32::MAX);
-            let r = catalog::install(&m, &id, &mut |step, percent| {
+            let r = job(&m, &id, &mut |step, percent| {
                 if (last.0.as_str(), last.1) != (step, percent) {
                     last = (step.into(), percent);
                     let _ = proxy.send_event(Event::Progress(id.clone(), step.into(), percent));
@@ -353,6 +392,7 @@ impl App {
             Act::Cancel => self.dialog = None,
             Act::Confirm => self.confirm(),
             Act::Install(id) => self.install(id),
+            Act::ChooseImage => self.choose_image(),
             Act::CancelInstall => {
                 if let Some((_, step, _, cancel)) = &mut self.installing {
                     cancel.store(true, Ordering::Relaxed);
@@ -827,9 +867,13 @@ impl App {
                 format!("{}  Download: {:.1} GB", v.note, size as f64 / 1e9),
             )
         });
-        for (id, title, note) in
-            known.chain(extra.map(|i| (i.as_str(), i.as_str(), "Imported from this PC".to_owned())))
-        {
+        for (id, title, note) in known.chain(extra.map(|i| {
+            let note = match catalog::like(&self.manager, i) {
+                Some(base) => format!("Added from this PC, combined with {}", image_title(&base)),
+                None => "Added from this PC".to_owned(),
+            };
+            (i.as_str(), i.as_str(), note)
+        })) {
             let card = Rect::new(x, y, w, 92.0 * s);
             y += 106.0 * s;
             u.g.fill(card, 20.0 * s, ui::CARD);
@@ -854,7 +898,7 @@ impl App {
             let line = match now {
                 Some((_, step, percent, _)) if *percent > 0 => format!("{step}  {percent}%"),
                 Some((_, step, ..)) => step.clone(),
-                None if installed => "Installed".to_owned(),
+                None if installed && catalog::version(id).is_some() => "Installed".to_owned(),
                 None => note,
             };
             u.label(
@@ -883,13 +927,39 @@ impl App {
                 *act = Some(Act::Install(id.to_owned()));
             }
         }
-        u.label(
-            x,
-            y + 8.0 * s,
-            "To use a zip you already have: halcyon import-android <name> <file.zip>",
-            ui::SMALL,
-            ui::DIM,
+        // An image being added has no row of its own yet.
+        let now = self
+            .installing
+            .as_ref()
+            .filter(|i| catalog::version(&i.0).is_none());
+        let card = Rect::new(x, y, w, 92.0 * s);
+        u.g.outline(card, 20.0 * s, 1.0, ui::LINE);
+        let (tx, text_w) = (card.x + 86.0 * s, card.w - 250.0 * s);
+        let badge = Rect::new(card.x + 20.0 * s, card.y + 22.0 * s, 48.0 * s, 48.0 * s);
+        u.g.icon(badge, icons::ANDROID, 28.0 * s, ui::DIM);
+        let title = "Use your own Android image";
+        u.label(tx, card.y + 22.0 * s, title, ui::STRONG, ui::TEXT);
+        let line = match now {
+            Some((_, step, percent, _)) => format!("{step}  {percent}%"),
+            None => "A system image (GSI) for x86_64 as a zip. Its own terms of use apply.".into(),
+        };
+        let line = u.fit(&line, ui::SMALL, text_w);
+        u.label(tx, card.y + 48.0 * s, &line, ui::SMALL, ui::DIM);
+        let b = Rect::new(
+            card.x + card.w - 144.0 * s,
+            card.y + 26.0 * s,
+            120.0 * s,
+            40.0 * s,
         );
+        if let Some((_, _, percent, _)) = now {
+            let bar = Rect::new(tx, card.y + 74.0 * s, text_w, 5.0 * s);
+            u.progress(bar, *percent as f32 / 100.0);
+            if u.button(b, "Cancel", Kind::Normal) {
+                *act = Some(Act::CancelInstall);
+            }
+        } else if self.installing.is_none() && u.button(b, "Choose file", Kind::Normal) {
+            *act = Some(Act::ChooseImage);
+        }
     }
 
     fn setup(&self, u: &mut Ui, r: Rect, act: &mut Option<Act>) {
@@ -983,7 +1053,7 @@ impl App {
                         [(at + dir).rem_euclid(self.images.len() as i32) as usize]
                         .clone();
                     // Drawing without the GPU is slow, so give it fewer pixels.
-                    let gpu = catalog::version(&config.image).is_none_or(|v| v.gpu);
+                    let gpu = catalog::hardware(&self.manager, &config.image).is_none_or(|v| v.gpu);
                     let s = SCREENS[usize::from(!gpu)];
                     (config.width, config.height, config.dpi) = (s.1, s.2, s.3);
                 }
@@ -1163,6 +1233,7 @@ impl ApplicationHandler<Event> for App {
                     (i.1, i.2) = (step, percent);
                 }
             }
+            Event::Chosen(path) => self.add_image(path),
             Event::InstallDone(id, r) => {
                 self.installing = None;
                 self.refresh();

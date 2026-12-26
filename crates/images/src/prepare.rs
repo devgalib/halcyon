@@ -130,6 +130,36 @@ pub fn prepare_base(images: &Path, out: &Path) -> io::Result<Base> {
     Ok(base)
 }
 
+/// Copies the base in `like` to `out`, without its system. Returns the unfinished disk and where in
+/// it a system of `size` bytes has to be written; [`finish`] completes the base after that.
+/// `report` gets the progress in percent and can stop the copy with an error.
+pub fn prepare_like(
+    like: &Path,
+    out: &Path,
+    size: u64,
+    report: &mut dyn FnMut(u32) -> io::Result<()>,
+) -> io::Result<(File, u64)> {
+    fs::create_dir_all(out)?;
+    for f in ["kernel", "ramdisk", "bootconfig", "cmdline", "host-keys"] {
+        if f != "host-keys" || like.join(f).is_file() {
+            fs::copy(like.join(f), out.join(f))?;
+        }
+    }
+    let mut disk = File::create(out.join(UNFINISHED))?;
+    let mut from = File::open(like.join("system.img"))?;
+    let at = crate::super_disk::copy_without_system(&mut from, &mut disk, size, report)?;
+    Ok((disk, at))
+}
+
+/// Marks the disk from [`prepare_like`] as complete.
+pub fn finish(out: &Path, disk: File) -> io::Result<()> {
+    disk.sync_all()?;
+    drop(disk);
+    fs::rename(out.join(UNFINISHED), out.join("system.img"))
+}
+
+const UNFINISHED: &str = "system.img.partial";
+
 /// Whether a file contains `text`, also across read boundaries.
 fn contains(path: &Path, text: &[u8]) -> io::Result<bool> {
     let mut f = File::open(path)?;

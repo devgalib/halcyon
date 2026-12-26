@@ -11,6 +11,7 @@
 | On Google's public build server I found Cuttlefish phone images only for Android 14 and 17 | Versions offered: 17 and 14 | Building Android from source |
 | Google's terms for its Android image with Play (read on 2026-12-26, not accepted) allow use "solely for testing applications" and forbid copying, modifying or passing it on (3.1, 3.8) | No Play Store, and it cannot become the default for everyday phones; F-Droid instead | An agreement with Google. For testing apps only, the owner may accept the terms: file `gsi_gms_x86_64-exp-CP4A.261205.010-16984108-2736f161.zip` on developer.android.com, same build as our Android 17. Whether it boots here is untested |
 | Android Studio's Play Store images are under the Android SDK license: use "solely to develop applications", no modifying or redistributing (3.1, 3.4; read on 2026-12-26) | They cannot be Halcyon's default for the public either | An agreement with Google |
+| Once in 11 first starts of an added image, Android asked for a restart after 15 s; the reason was not caught | Halcyon now starts it again by itself | Read `kernel-before.log` when it happens |
 
 Sound can have a few gaps of some milliseconds while the PC is very busy (seen in one of five test runs).
 

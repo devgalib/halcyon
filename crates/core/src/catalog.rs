@@ -2,10 +2,10 @@
 //!
 //! Files come from Google's public Android build server, straight to the user's PC. Halcyon does not redistribute them.
 use crate::manager::Manager;
-use halcyon_images::prepare::prepare_base;
+use halcyon_images::prepare::{finish, prepare_base, prepare_like};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -294,7 +294,8 @@ impl Drop for Work {
     }
 }
 
-/// Installs an Android image zip (Cuttlefish x86_64) that is already on this PC.
+/// Installs an Android image zip that is already on this PC: a Cuttlefish x86_64 image, or a generic
+/// system image (GSI), which gets everything else from an installed version.
 pub fn import(m: &Manager, id: &str, zip: &Path, progress: &mut Progress) -> io::Result<()> {
     if !crate::config::valid_name(id) {
         return Err(fail(
@@ -305,55 +306,196 @@ pub fn import(m: &Manager, id: &str, zip: &Path, progress: &mut Progress) -> io:
     if out.exists() {
         return Err(fail(format!("{id:?} is already installed")));
     }
+    let file = File::open(zip).map_err(|e| fail(format!("{}: {e}", zip.display())))?;
+    let mut z = zip::ZipArchive::new(BufReader::new(file)).map_err(not_image)?;
+    let base = m.root().join("base").join(format!("{id}.partial"));
+    let has = |z: &Zip, name| z.index_for_name(name).is_some();
+    let base = if has(&z, "super.img") {
+        unpack_whole(m, id, &mut z, base, progress)?
+    } else if has(&z, SYSTEM) {
+        add_system(m, &mut z, base, progress)?
+    } else {
+        return Err(fail(
+            "this zip has no system.img or super.img, so it is not an Android image Halcyon can use",
+        ));
+    };
+    fs::rename(&base.0, out)
+}
+
+type Zip = zip::ZipArchive<BufReader<File>>;
+const SYSTEM: &str = "system.img";
+/// Names the version that an added system image is combined with.
+const LIKE: &str = "like";
+
+fn not_image(e: zip::result::ZipError) -> io::Error {
+    fail(format!("this is not a usable zip file: {e}"))
+}
+
+fn unpack_whole(
+    m: &Manager,
+    id: &str,
+    z: &mut Zip,
+    base: PathBuf,
+    progress: &mut Progress,
+) -> io::Result<Work> {
     check_space(m.root(), WORK_SPACE)?;
     let work = Work::new(m.root().join("downloads").join(format!("{id}.unpacked")))?;
-    let not_image = |e| fail(format!("this is not an Android image zip: {e}"));
-    let mut z = zip::ZipArchive::new(BufReader::new(File::open(zip)?)).map_err(not_image)?;
     let all: u64 = (0..z.len())
         .filter_map(|i| z.by_index_raw(i).ok().map(|f| f.size()))
         .sum();
     let mut have = 0;
     for i in 0..z.len() {
-        let mut f = z.by_index(i).map_err(not_image)?;
+        let f = z.by_index(i).map_err(not_image)?;
         // Only plain image files at the top level are used, so a zip can never write elsewhere.
         let Some(name) = f.enclosed_name().filter(|n| n.components().count() == 1) else {
             continue;
         };
         if name.extension().is_some_and(|e| e == "img") {
             let mut to = File::create(work.0.join(name))?;
-            have = copy(&mut f, &mut to, have, all, "Unpacking", progress)?;
+            let mut from = Reporting::new(f, all, "Unpacking", progress);
+            from.have = have;
+            io::copy(&mut from, &mut to)?;
+            have = from.have;
         }
-    }
-    if !work.0.join("super.img").is_file() {
-        return Err(fail(
-            "this zip has no super.img; choose a Cuttlefish `-img-` zip",
-        ));
     }
     progress("Preparing", 0);
-    let base = Work::new(m.root().join("base").join(format!("{id}.partial")))?;
+    let base = Work::new(base)?;
     prepare_base(&work.0, &base.0)?;
-    fs::rename(&base.0, out)
+    Ok(base)
 }
 
-fn copy(
-    from: &mut impl Read,
-    to: &mut impl Write,
-    mut have: u64,
-    all: u64,
-    step: &str,
+fn add_system(
+    m: &Manager,
+    z: &mut Zip,
+    base: PathBuf,
     progress: &mut Progress,
-) -> io::Result<u64> {
-    let mut buf = vec![0; 1 << 20];
-    loop {
-        let n = from.read(&mut buf)?;
-        if n == 0 {
-            return Ok(have);
+) -> io::Result<Work> {
+    // The first pass also finds damaged files before anything is written.
+    let f = z.by_name(SYSTEM).map_err(not_image)?;
+    let packed = f.size();
+    let (size, sparse, android) = inspect(&mut Reporting::new(f, packed, "Checking", progress))?;
+    let android = android.ok_or_else(|| {
+        fail("this system image does not say which Android version it is, so it cannot be used")
+    })?;
+    // The hardware part may be older than the system, but never newer.
+    let installed = m.images();
+    let like = VERSIONS
+        .iter()
+        .filter(|v| installed.iter().any(|i| i == v.id))
+        .filter_map(|v| Some((v.id.strip_prefix("android-")?.parse::<u32>().ok()?, v.id)))
+        .filter(|(n, _)| *n <= android)
+        .max()
+        .ok_or_else(|| {
+            fail(format!(
+                "this is Android {android}; first install Android {android} or an older version, which it is combined with"
+            ))
+        })?
+        .1;
+    check_space(m.root(), size + (1 << 30))?;
+    let base = Work::new(base)?;
+    let from = m.root().join("base").join(like);
+    let (mut disk, at) = prepare_like(&from, &base.0, size, &mut |percent| {
+        if progress("Copying", percent) {
+            Ok(())
+        } else {
+            Err(fail("cancelled"))
         }
-        to.write_all(&buf[..n])?;
-        have += n as u64;
-        if !progress(step, percent(have, all)) {
+    })?;
+    let f = z.by_name(SYSTEM).map_err(not_image)?;
+    let mut from = Reporting::new(f, packed, "Adding your image", progress);
+    if sparse {
+        halcyon_images::sparse::expand(&mut from, &mut disk, at)?;
+    } else {
+        halcyon_images::holes::write_at(&mut from, &mut disk, at)?;
+    }
+    progress("Finishing", 0);
+    finish(&base.0, disk)?;
+    fs::write(base.0.join(LIKE), like)?;
+    Ok(base)
+}
+
+/// Unpacked size, whether it is a sparse image, and the Android version it names.
+fn inspect(from: &mut impl Read) -> io::Result<(u64, bool, Option<u32>)> {
+    const TAIL: usize = 1 << 20;
+    let mut buf = vec![0; 2 * TAIL];
+    let (mut kept, mut all) = (0, 0u64);
+    let mut head = [0u8; 28];
+    loop {
+        let n = from.read(&mut buf[kept..])?;
+        if n == 0 {
+            break;
+        }
+        if all < 28 {
+            let at = all as usize;
+            let k = n.min(28 - at);
+            head[at..at + k].copy_from_slice(&buf[kept..kept + k]);
+        }
+        all += n as u64;
+        kept += n;
+        if kept > TAIL + TAIL / 2 {
+            buf.copy_within(kept - TAIL..kept, 0);
+            kept = TAIL;
+        }
+    }
+    let number =
+        |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let sparse = number(0) == halcyon_images::sparse::MAGIC;
+    let size = if sparse {
+        u64::from(number(12)) * u64::from(number(16))
+    } else {
+        all
+    };
+    let name = b"com.android.build.system.os_version\0";
+    let android = buf[..kept].windows(name.len()).position(|w| w == name);
+    let android = android.map(|at| {
+        let digits = buf[at + name.len()..kept].iter();
+        digits
+            .take_while(|b| b.is_ascii_digit())
+            .take(3)
+            .fold(0, |n, b| n * 10 + u32::from(b - b'0'))
+    });
+    Ok((size, sparse, android.filter(|n| *n > 0)))
+}
+
+/// The catalog version that an image is, or that an added system image is combined with.
+pub fn hardware(m: &Manager, id: &str) -> Option<&'static Version> {
+    version(id).or_else(|| version(&like(m, id)?))
+}
+
+/// The version an added system image is combined with; `None` for every other image.
+pub fn like(m: &Manager, id: &str) -> Option<String> {
+    fs::read_to_string(m.root().join("base").join(id).join(LIKE)).ok()
+}
+
+/// Passes data on, reports how much, and stops when the user cancels.
+struct Reporting<'a, 'b, R> {
+    from: R,
+    have: u64,
+    all: u64,
+    step: &'static str,
+    progress: &'a mut Progress<'b>,
+}
+
+impl<'a, 'b, R> Reporting<'a, 'b, R> {
+    fn new(from: R, all: u64, step: &'static str, progress: &'a mut Progress<'b>) -> Self {
+        Self {
+            from,
+            have: 0,
+            all,
+            step,
+            progress,
+        }
+    }
+}
+
+impl<R: Read> Read for Reporting<'_, '_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.from.read(buf)?;
+        self.have += n as u64;
+        if !(self.progress)(self.step, percent(self.have, self.all)) {
             return Err(fail("cancelled"));
         }
+        Ok(n)
     }
 }
 
@@ -406,8 +548,27 @@ pub fn uninstall(m: &Manager, id: &str) -> io::Result<()> {
         "bootconfig",
         "cmdline",
         "host-keys",
+        LIKE,
     ] {
         let _ = fs::remove_file(dir.join(f));
     }
     fs::remove_dir(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_finds_the_version_in_a_large_image() {
+        let mut image = vec![7u8; 5 << 20];
+        let at = image.len() - 3000;
+        let text = b"com.android.build.system.os_version\x0014\0";
+        image[at..at + text.len()].copy_from_slice(text);
+        let found = inspect(&mut &image[..]).unwrap();
+        assert_eq!(found, (5 << 20, false, Some(14)));
+        image[at] = 0;
+        assert_eq!(inspect(&mut &image[..]).unwrap().2, None);
+        assert_eq!(inspect(&mut &image[..5]).unwrap(), (5, false, None));
+    }
 }

@@ -81,7 +81,12 @@ impl Adb {
                     a.max_data = max.min(MAX_DATA) as usize;
                     return Ok(a);
                 }
-                AUTH | STLS => return Err(bad("Android asked for adb authorization")),
+                AUTH | STLS => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "this Android image does not let Halcyon connect",
+                    ));
+                }
                 _ => {}
             }
         }
@@ -392,6 +397,18 @@ mod tests {
         let out = Adb::handshake(Box::new(a)).unwrap().shell("id").unwrap();
         assert_eq!((out.text().as_str(), out.code), ("hello", 7));
         t.join().unwrap();
+    }
+
+    #[test]
+    fn a_locked_image_is_recognized() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let mut g = Adb {
+            io: Box::new(b),
+            max_data: 4096,
+        };
+        g.send(AUTH, 1, 0, &[0; 20]).unwrap();
+        let e = Adb::handshake(Box::new(a)).err().unwrap();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]

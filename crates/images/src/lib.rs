@@ -6,6 +6,7 @@ pub mod gpt;
 pub mod holes;
 pub mod prepare;
 pub mod sparse;
+pub mod super_disk;
 
 use std::io;
 

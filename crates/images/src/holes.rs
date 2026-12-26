@@ -30,8 +30,18 @@ pub fn set_len(f: &File, len: u64) -> io::Result<()> {
 
 /// Copies a file into an empty one of the same size, leaving out blocks of zeros.
 pub fn copy(from: &mut File, to: &mut File) -> io::Result<()> {
+    write_at(from, to, 0)
+}
+
+/// Copies the bytes from `start` to `end` to the same place, leaving out blocks of zeros.
+pub fn copy_range(from: &mut File, to: &mut File, start: u64, end: u64) -> io::Result<()> {
+    from.seek(SeekFrom::Start(start))?;
+    write_at(&mut from.take(end.saturating_sub(start)), to, start)
+}
+
+/// Writes everything from `from` to an unused part of `to`, leaving out blocks of zeros.
+pub fn write_at(from: &mut impl Read, to: &mut File, mut at: u64) -> io::Result<()> {
     let mut block = vec![0; 1 << 20];
-    let mut at = 0;
     loop {
         let n = from.read(&mut block)?;
         if n == 0 {

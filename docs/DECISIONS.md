@@ -26,3 +26,5 @@
 24. **Phones are 1080x2400 by default**, with rounded corners, and Android's own camera-hole layout keeps the clock clear of them.
 25. **Icons are Google's Material Icons as path text**, drawn once into the glyph atlas by `zeno`, which cosmic-text already uses.
 26. **No Google Play in the public version.** Both official sources of images with Play allow only app testing or development. F-Droid is the default store.
+27. **People can add their own system image.** Halcyon copies an installed version, puts the new system into `super`, removes the old `system`, `system_ext` and `product`, and turns off verified boot in the copy's `vbmeta`, as Google's instructions for generic images do. Nothing is downloaded or included.
+28. **A restart that Android asks for starts the phone again** in a fresh process, at most twice before it is ready. `kernel-before.log` keeps the reason.

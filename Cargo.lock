@@ -887,6 +887,7 @@ dependencies = [
 name = "halcyon-images"
 version = "0.1.0"
 dependencies = [
+ "sha2",
  "windows-sys 0.61.2",
 ]
 

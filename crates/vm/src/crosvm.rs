@@ -335,6 +335,10 @@ impl Vm for Running {
     fn is_running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
+    fn wants_restart(&mut self) -> bool {
+        const RESET: i32 = 32;
+        matches!(self.child.try_wait(), Ok(Some(s)) if s.code() == Some(RESET))
+    }
     fn kill(&mut self) -> io::Result<()> {
         if self.is_running() {
             let _ = self.control(&["stop"]);

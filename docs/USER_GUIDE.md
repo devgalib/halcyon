@@ -33,6 +33,17 @@ off **Modern look** and start the phone again. Home screen settings: long-press 
 **There is no Google Play.** Google licenses it, so Halcyon cannot include it. F-Droid is the app store, and APK
 files can be dropped on the window.
 
+## Use your own Android image
+**Android versions → Choose file** adds a generic system image (GSI) that you already have, as a zip for x86_64.
+Halcyon combines it with an installed Android of the same or an older version, so install that first. Then make a
+new phone and choose `my-android` as its Android version. It keeps its own home screen and apps.
+
+- Tested with Google's plain Android 14 image. Images with Google Play are untested.
+- Every image has its own terms of use. Google's image with Play may only be used for testing apps.
+- Locked images ("user" builds) show and take input, but the clipboard, app installs by dropping, screenshots of
+  the phone alone and automatic key profiles do not work.
+- Without the window: `halcyon import-android <name> <file.zip>`.
+
 | Version | Graphics on Linux | Choose it for |
 |---|---|---|
 | Android 17 | GPU | Everything, unless an app is 32-bit |
@@ -56,6 +67,7 @@ Point at a button on the right to read what it does. The names below are those h
 | Get files back | **Get files from Android** copies Android's Download folder to `shared/<instance>` in the data folder |
 | Clipboard | Shared when you enter or leave the window; **Paste text from this PC** types it |
 | Screenshot, recording | **Take a screenshot**, **Record a video** (recording needs `ffmpeg`) |
+| Restart | Use Android's own power menu |
 | Rotate, full screen | **Turn the screen**, **Full screen** or F11 |
 | Speed and memory display | **Speed and memory** or F9 |
 | Sound on or off | F7 |

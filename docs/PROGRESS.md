@@ -6,10 +6,11 @@ Resume: `cd /datadrive/projects/emulator && source scripts/env.sh`, then read th
 - [x] M10 Windows: builds, runs under Wine; untested on real Windows
 - [x] M11 packages (`scripts/package.sh`), guides
 - [x] Modern look: home screen, icons, apps, new windows, correct colours
+- [x] Own Android images (GSI): tested with `aosp_x86_64-img-17174556.zip`. Untested: Android 17 images, real locked images, sparse images
 
 What is untested or limited: [BLOCKERS.md](BLOCKERS.md).
 
-Ideas for later: file dialogs, more tests on other graphics cards, a GPU path on Windows.
+Ideas for later: more tests on other graphics cards, a GPU path on Windows.
 
 ## Guest facts worth knowing
 - crosvm's sound file is not a ring: it is written once from start to end, then sound is lost. Hence the huge sparse file.

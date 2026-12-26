@@ -1,6 +1,6 @@
 //! Minimal GPT writer. Partitions are aligned to 1 MiB.
 use crate::{bad, crc32};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub const SECTOR: u64 = 512;
 const ALIGN: u64 = 1 << 20;
@@ -100,6 +100,31 @@ pub fn write(dst: &mut (impl Write + Seek), parts: &[Partition], seed: u64) -> i
     Ok(l)
 }
 
+/// Byte offset and length of a partition on a disk that [`write`] made.
+pub fn find(disk: &mut (impl Read + Seek), name: &str) -> io::Result<(u64, u64)> {
+    let mut entries = vec![0u8; 128 * 128];
+    disk.seek(SeekFrom::Start(2 * SECTOR))?;
+    disk.read_exact(&mut entries)?;
+    for e in entries.as_chunks::<128>().0 {
+        let units = e[56..].as_chunks::<2>().0.iter();
+        let found = units
+            .map(|c| u16::from_le_bytes(*c))
+            .take_while(|c| *c != 0);
+        if found.eq(name.encode_utf16()) {
+            let [first, last] = [32, 40].map(|at| {
+                e[at..at + 8]
+                    .iter()
+                    .rev()
+                    .fold(0, |n, b| n << 8 | u64::from(*b))
+            });
+            if first > 0 && last >= first {
+                return Ok((first * SECTOR, (last - first + 1) * SECTOR));
+            }
+        }
+    }
+    Err(bad(format!("the disk has no partition {name:?}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +138,8 @@ mod tests {
         });
         let mut c = Cursor::new(Vec::new());
         let l = write(&mut c, &parts, 7).unwrap();
+        assert_eq!(find(&mut c, "b").unwrap(), (2 << 20, (1 << 20) + 512));
+        assert!(find(&mut c, "c").is_err());
         let d = c.into_inner();
         assert_eq!(d.len() as u64, l.disk_size);
         assert_eq!(l.offsets, [1 << 20, 2 << 20]);

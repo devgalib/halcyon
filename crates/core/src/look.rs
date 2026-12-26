@@ -128,6 +128,10 @@ pub fn apps(m: &Manager, progress: &mut Progress) -> io::Result<Vec<(&'static st
 
 /// Brings the instance to the look its settings ask for. Quick when nothing has to change.
 pub fn apply(m: &Manager, config: &Config, progress: &mut Progress) -> io::Result<()> {
+    // An image the user added keeps its own home screen and apps.
+    if crate::catalog::like(m, &config.image).is_some() {
+        return Ok(());
+    }
     let sh = |command: &str| -> io::Result<String> {
         Ok(Adb::connect(config.cid, Duration::from_secs(120))?
             .shell(command)?

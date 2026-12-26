@@ -93,6 +93,7 @@ impl Manager {
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| !n.ends_with(".partial"))
             .filter(|n| self.root.join("base").join(n).join("system.img").is_file())
             .collect();
         v.sort();
@@ -217,7 +218,7 @@ impl Manager {
             data_disk: dir.join("data.img"),
             host_keys: base.needs_host_keys(),
             software_graphics: !config.gpu
-                || crate::catalog::version(&config.image).is_some_and(|v| !v.gpu),
+                || crate::catalog::hardware(self, &config.image).is_some_and(|v| !v.gpu),
             cid: config.cid,
             cpus: config.cpus,
             memory_mib: config.memory_mib,
@@ -346,9 +347,13 @@ impl Instance {
 }
 
 pub fn boot_completed(cid: u32) -> bool {
-    Adb::connect(cid, Duration::from_secs(3))
-        .and_then(|a| a.shell("getprop sys.boot_completed"))
-        .is_ok_and(|o| o.text() == "1")
+    boot_state(cid).unwrap_or(false)
+}
+
+/// Whether Android has started. `PermissionDenied` means that it will never let us ask.
+pub fn boot_state(cid: u32) -> io::Result<bool> {
+    let o = Adb::connect(cid, Duration::from_secs(3))?.shell("getprop sys.boot_completed")?;
+    Ok(o.text() == "1")
 }
 
 /// Parts that a lean Android goes without: radio hardware we don't have, device management, ads and test tools.

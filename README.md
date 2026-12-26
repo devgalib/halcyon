@@ -16,7 +16,7 @@ hardware virtualization and, on Linux, draws with your graphics card.
 | Virtual machine | crosvm on KVM | QEMU on Windows Hypervisor Platform |
 
 ARM-only apps do not run: these Android images are for x86-64 and contain no ARM translation.
-Google Play is not included.
+Google Play is not included; you can add your own Android system image.
 
 Read the [user guide](docs/USER_GUIDE.md), the [developer guide](docs/DEVELOPER_GUIDE.md), the
 [benchmarks](docs/BENCHMARKS.md) and the [known limits](docs/BLOCKERS.md).

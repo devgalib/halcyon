@@ -16,6 +16,7 @@ Programs we start, never linked into ours:
 | Fennec F-Droid | Browser | MPL-2.0 | Downloaded from f-droid.org |
 | Fossify Gallery, Calendar, Clock, Calculator, Music Player | Everyday apps | GPL-3.0 | Downloaded from f-droid.org |
 | ffmpeg | Screen recording, optional | LGPL-2.1 or GPL | System |
+| kdialog or zenity | Window to choose a file, optional (Linux) | GPL-2.0-or-later, LGPL-2.1-or-later | System |
 
 Rust libraries:
 
@@ -37,7 +38,7 @@ Rust libraries:
 | windows-sys | Windows system calls | MIT or Apache-2.0 |
 | iana-time-zone | Time zone name (Windows) | MIT or Apache-2.0 |
 | flate2, tar, zip | Unpack downloads | MIT or Apache-2.0; zip: MIT |
-| sha2 | Checks downloads | MIT or Apache-2.0 |
+| sha2 | Checks downloads, partition table checksums | MIT or Apache-2.0 |
 
 Bundled: Google Material Icons as path text (`crates/app/src/icons.rs`), Apache-2.0; our own wallpaper (`packaging/wallpaper.jpg`).
 Bundled: Noto Sans Regular (`crates/app/assets`), SIL Open Font License 1.1.

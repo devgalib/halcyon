@@ -78,6 +78,10 @@ pub type InputPair = (Box<dyn Write + Send>, Box<dyn Write + Send>);
 /// A running virtual machine. Dropping it stops the machine at once.
 pub trait Vm: Send {
     fn is_running(&mut self) -> bool;
+    /// Whether it ended because Android asked for a restart. Programs that restart it themselves say no.
+    fn wants_restart(&mut self) -> bool {
+        false
+    }
     /// Stops immediately, like pulling the plug. Shut Android down first when possible.
     fn kill(&mut self) -> io::Result<()>;
     fn pause(&self) -> io::Result<()>;

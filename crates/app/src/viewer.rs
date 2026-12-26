@@ -8,7 +8,7 @@ use halcyon_core::adb::Adb;
 use halcyon_core::clipboard;
 use halcyon_core::config::Config;
 use halcyon_core::ipc;
-use halcyon_core::manager::{Instance, Manager, boot_completed, prepare_guest, watch_screen};
+use halcyon_core::manager::{Instance, Manager, boot_state, prepare_guest, watch_screen};
 #[cfg(target_os = "linux")]
 use halcyon_display::wayland;
 use halcyon_display::{Frame, vnc};
@@ -45,6 +45,8 @@ const THUMB: usize = 270;
 pub enum Event {
     Frame,
     Ready(Duration),
+    /// Show Android's screen without waiting any longer, and say why.
+    Uncover(String),
     Message(String),
     /// Time to take the picture for the manager window.
     Thumb,
@@ -372,19 +374,70 @@ pub fn run(manager: Manager, name: &str) -> Result<(), String> {
     };
     event_loop.run_app(&mut v).map_err(|e| e.to_string())?;
     v.stop_recording();
+    let restart = !v.closing && v.instance.vm.wants_restart();
     let _ = v.instance.vm.kill();
-    Ok(())
+    if !restart {
+        return Ok(());
+    }
+    let (dir, was_ready) = (v.instance.spec.dir.clone(), v.ready);
+    drop(v);
+    start_again(&dir, was_ready).map_err(text)
 }
+
+/// Android asked for a restart. A fresh process starts from a clean state, like a phone does.
+fn start_again(dir: &std::path::Path, was_ready: bool) -> io::Result<()> {
+    const COUNT: &str = "HALCYON_FAILED_STARTS";
+    let failed = std::env::var(COUNT).ok().and_then(|n| n.parse().ok());
+    let failed = if was_ready {
+        0
+    } else {
+        failed.unwrap_or(0) + 1
+    };
+    if failed > 2 {
+        return Err(io::Error::other(format!(
+            "Android keeps restarting before it is ready; see {}",
+            dir.join("kernel.log").display()
+        )));
+    }
+    // Keeps the reason for the restart, because the next start replaces this file.
+    let _ = std::fs::rename(dir.join("kernel.log"), dir.join("kernel-before.log"));
+    let mut again = halcyon_vm::helper(std::env::current_exe()?);
+    again
+        .args(std::env::args_os().skip(1))
+        .env(COUNT, failed.to_string());
+    #[cfg(unix)]
+    return Err(std::os::unix::process::CommandExt::exec(&mut again));
+    #[cfg(not(unix))]
+    again.spawn().map(|_| ())
+}
+
+/// After this time the window shows Android's screen even if it has not reported that it is ready.
+const PATIENCE: Duration = Duration::from_secs(120);
 
 fn watch_boot(manager: Manager, config: Config, proxy: EventLoopProxy<Event>) {
     let cid = config.cid;
     std::thread::spawn(move || {
         let start = Instant::now();
-        while !boot_completed(cid) {
-            if start.elapsed() > Duration::from_secs(180) {
-                let _ = proxy.send_event(Event::Message(
-                    "Android is taking unusually long to start".into(),
-                ));
+        let mut shown = false;
+        loop {
+            let locked = match boot_state(cid) {
+                Ok(true) => break,
+                Err(e) => e.kind() == io::ErrorKind::PermissionDenied,
+                Ok(false) => false,
+            };
+            // Finished images for real phones can refuse the connection. Their screen still works.
+            if !shown && (locked || start.elapsed() > PATIENCE) {
+                shown = true;
+                let why = if locked {
+                    "Locked image: some tools will not work"
+                } else {
+                    "Android takes unusually long to start"
+                };
+                if proxy.send_event(Event::Uncover(why.into())).is_err() {
+                    return;
+                }
+            }
+            if locked || start.elapsed() > 4 * PATIENCE {
                 return;
             }
             std::thread::sleep(Duration::from_millis(150));
@@ -1315,7 +1368,8 @@ impl Viewer {
                 && at.elapsed() < Duration::from_secs(4)
             {
                 let f = u.font(ui::BODY);
-                let tw = u.g.text_width(text, f).min(w - 60.0);
+                let text = u.fit(text, ui::BODY, w - bar - 48.0 * scale);
+                let tw = u.g.text_width(&text, f);
                 let r = Rect::new(
                     (w - bar - tw) / 2.0 - 16.0 * scale,
                     h - 64.0 * scale,
@@ -1324,7 +1378,7 @@ impl Viewer {
                 );
                 u.g.shadow(r, 20.0 * scale, 16.0 * scale, rgba(0, 0.5));
                 u.g.fill(r, 20.0 * scale, rgba(0x222A3B, 0.97));
-                u.g.text_centered(r, text, f, ui::TEXT);
+                u.g.text_centered(r, &text, f, ui::TEXT);
             }
             self.input = input;
         }
@@ -1656,6 +1710,10 @@ impl ApplicationHandler<Event> for Viewer {
                 self.stats.frame();
                 self.redraw();
             }
+            Event::Uncover(why) => {
+                self.ready = true;
+                self.say(&why);
+            }
             Event::Ready(took) => {
                 self.ready = true;
                 println!("ready in {:.1} s", took.as_secs_f32());
@@ -1846,7 +1904,7 @@ impl ApplicationHandler<Event> for Viewer {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         if !self.instance.vm.is_running() {
-            if !self.closing && !self.ready {
+            if !self.closing && !self.ready && !self.instance.vm.wants_restart() {
                 eprintln!(
                     "halcyon: the virtual machine stopped; see {}",
                     self.instance.spec.dir.join("vmm.log").display()
