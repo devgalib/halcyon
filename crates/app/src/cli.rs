@@ -17,6 +17,7 @@ Halcyon, an Android emulator
   halcyon install-android <version>     download and install an Android version: android-17, android-14
   halcyon import-android <name> <zip>   install an Android image zip from this PC
   halcyon check                         check whether this PC is ready
+  halcyon version                       show the version of Halcyon
   halcyon create <name> [key=value ...] create an instance
   halcyon set <name> key=value ...      change settings (applies at next start)
   halcyon show <name>                   show settings
@@ -56,6 +57,10 @@ fn apply(config: &mut Config, settings: &[String]) -> io::Result<()> {
 
 pub fn run(args: &[String]) -> io::Result<()> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if matches!(words[..], ["version" | "--version" | "-V"]) {
+        println!("halcyon {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if matches!(words[..], ["help" | "--help" | "-h"]) {
         println!("{HELP}");
         return Ok(());

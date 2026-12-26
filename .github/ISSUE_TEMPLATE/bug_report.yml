@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      placeholder: |
+        1. Start a phone with Android 17
+        2. ...
+    validations: { required: true }
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of `halcyon check`
+      description: Or a picture of the "PC check" page.
+      render: text
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Halcyon version
+      description: "`halcyon version` shows it."
+      placeholder: 0.1.0, or the commit
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes:
+      label: System and graphics card
+      placeholder: Ubuntu 24.04, Intel UHD 770
+    validations: { required: true }
+  - type: dropdown
+    id: android
+    attributes:
+      label: Android version in the phone
+      options: [Android 17, Android 14, My own image, Not about a phone]
+    validations: { required: true }
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >
+        `window.log` and `vmm.log` from `instances/<name>` in the data folder. Read them first and remove
+        anything private.
+      render: text

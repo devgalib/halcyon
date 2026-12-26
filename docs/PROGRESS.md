@@ -1,6 +1,6 @@
 # Progress
 
-Resume: `cd /datadrive/projects/emulator && source scripts/env.sh`, then read this file.
+Resume: `source scripts/env.sh`, then read this file.
 
 - [x] M1 to M9: Linux version complete, see [BENCHMARKS.md](BENCHMARKS.md)
 - [x] M10 Windows: builds, runs under Wine; untested on real Windows

@@ -1,6 +1,6 @@
 # Halcyon: open-source Android emulator in Rust
 
-Full brief: `android-emulator-build-prompt.md`. State: `docs/PROGRESS.md`. Choices: `docs/DECISIONS.md`.
+State: `docs/PROGRESS.md`. Choices: `docs/DECISIONS.md`.
 
 ## Goals, in priority order
 Safety of the PC and data; performance; low RAM and disk; features; looks. Linux first, Windows required.
@@ -27,7 +27,7 @@ Always `source scripts/env.sh` first.
   enter passwords, disable security software or bypass a permission prompt. Log it in `docs/BLOCKERS.md` instead.
 - Keep all large files in `.local/`. Check free space before large downloads.
 - Web work goes through the user's Chrome; official sources only.
-- Commit after each working step. Never push or publish.
+- Commit after each working step. Push, tag and release only when the owner asks. `CONTRIBUTING.md` applies here too.
 
 ## Done means
 Clean build without warnings, tests pass, the feature was run and seen working, docs updated, committed.

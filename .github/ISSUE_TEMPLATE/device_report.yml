@@ -1,0 +1,39 @@
+name: How it runs on my PC
+description: Works or not, both help. Halcyon was tested on very few PCs.
+title: "[PC] "
+labels: [device report]
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: [Works well, Works with problems, Android does not start, Halcyon does not open]
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Windows 11 24H2, Arch, Ubuntu 24.04
+    validations: { required: true }
+  - type: input
+    id: hardware
+    attributes:
+      label: Processor, graphics card and memory
+      placeholder: Core i5-12400, NVIDIA RTX 3060, 16 GB
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Halcyon and Android version
+      placeholder: Halcyon 0.1.0, Android 17
+    validations: { required: true }
+  - type: textarea
+    id: details
+    attributes:
+      label: What did you try, and how did it go?
+      description: Apps, games, sound, gamepad, speed (F9 shows it).
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of `halcyon check`
+      render: text

@@ -4,7 +4,7 @@
 Needs Rust (stable), a C linker, and the headers of ALSA and udev (`alsa-lib-devel systemd-devel` or
 `libasound2-dev libudev-dev`).
 
-    source scripts/env.sh        # optional: keeps toolchain, caches and data in .local/
+    source scripts/env.sh        # optional: keeps build output and data in .local/
     cargo build --release --workspace
     cargo test --workspace
     cargo clippy --workspace --all-targets -- -D warnings
@@ -49,3 +49,19 @@ Facts learned about the guest are in [PROGRESS.md](PROGRESS.md), reasons for cho
 ## Adding an Android version
 Add an entry to `VERSIONS` in `crates/core/src/catalog.rs` with address, size and SHA-256 of an official
 Cuttlefish x86-64 image, then test start, rotation, clipboard, sound and app installation.
+
+## GitHub
+| Workflow | What it does |
+|---|---|
+| `ci.yml` | Format, lint and tests on Linux and Windows; checks workflows and scripts |
+| `security.yml` | Known problems and licenses of libraries (`deny.toml`), CodeQL; also every Monday |
+| `packages.yml` | Builds all packages when packaging changes, or by hand; they are in the run's artifacts |
+| `release.yml` | Publishes a release when a tag is pushed |
+
+GitHub's computers cannot start Android here, so start a phone yourself before a release.
+
+## Make a release
+1. Set `version` in `Cargo.toml` and run `cargo check`, so that `Cargo.lock` follows.
+2. In `CHANGELOG.md`, move the changes under the new version with its date.
+3. Start a new phone with each Android version.
+4. Commit, then `git tag v0.2.0 && git push origin main v0.2.0`.

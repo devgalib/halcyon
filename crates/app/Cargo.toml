@@ -3,6 +3,8 @@ name = "halcyon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Android emulator for PCs"
 
 [dependencies]
 halcyon-core = { path = "../core" }
@@ -38,6 +40,7 @@ assets = [
     { source = "README.md", dest = "/usr/share/doc/halcyon/", mode = "644", doc = true },
     { source = "docs/USER_GUIDE.md", dest = "/usr/share/doc/halcyon/", mode = "644", doc = true },
     { source = "LICENSE", dest = "/usr/share/licenses/halcyon/", mode = "644" },
+    { source = "NOTICE", dest = "/usr/share/licenses/halcyon/", mode = "644" },
     { source = "crates/app/assets/NotoSans-LICENSE.txt", dest = "/usr/share/licenses/halcyon/", mode = "644" },
     { source = "target/release/THIRD-PARTY.txt", dest = "/usr/share/licenses/halcyon/", mode = "644" },
 ]

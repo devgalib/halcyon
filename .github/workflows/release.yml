@@ -1,0 +1,51 @@
+name: Release
+
+# Push a tag such as v0.2.0 to publish that version.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    uses: ./.github/workflows/packages.yml
+
+  publish:
+    name: Publish
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Compare the tag with the version
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: packages, path: dist }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with: { subject-path: "dist/halcyon*" }
+      - name: Write the notes
+        run: |
+          awk -v v="${TAG#v}" '/^## \[/ { on = index($0, "[" v "]") } /^\[/ { on = 0 } on && !/^## \[/' CHANGELOG.md > notes.md
+          test -s notes.md
+          cat >> notes.md <<END
+
+          **Which file?** Fedora: \`.rpm\`. Debian, Ubuntu: \`.deb\`. Other Linux: \`linux-x86_64.tar.gz\`. Windows (untested on real Windows): \`windows-x86_64.zip\`.
+
+          To check that a file was built here from this source: \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`
+          END
+      - name: Publish
+        run: |
+          pre=()
+          # Everything before 1.0 is a test version.
+          case "$TAG" in v0.*) pre=(--prerelease) ;; esac
+          gh release create "$TAG" dist/* --verify-tag --title "Halcyon ${TAG#v}" --notes-file notes.md "${pre[@]}"

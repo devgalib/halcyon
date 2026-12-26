@@ -1,7 +1,7 @@
 # Benchmarks
 
-Measured on 2026-12-26 with `halcyon-bench` on the PC in [SYSTEM.md](SYSTEM.md) (Ryzen 5 5600G, integrated
-graphics, SATA SSD, 13.5 GB RAM). Instance: 1280x720, 4 CPUs, 3 GB, crosvm backend. Processor: 100% is one
+Measured on 2026-12-26 with `halcyon-bench` on one PC (Fedora 44, Ryzen 5 5600G, integrated
+Radeon graphics with Mesa 26.3, SATA SSD, 13.5 GB RAM). Instance: 1280x720, 4 CPUs, 3 GB, crosvm backend. Processor: 100% is one
 core of twelve threads. The desktop and other programs were running.
 
 | | Target | Android 17 (GPU) | Android 14 (software) |

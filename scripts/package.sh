@@ -13,7 +13,7 @@ bin="$CARGO_TARGET_DIR/release"
 cargo build --release --locked -p halcyon
 scripts/licenses.py > "$bin/THIRD-PARTY.txt"
 strip -o "$bin/halcyon-stripped" "$bin/halcyon"
-docs=(README.md LICENSE docs/USER_GUIDE.md "$bin/THIRD-PARTY.txt")
+docs=(README.md LICENSE NOTICE docs/USER_GUIDE.md "$bin/THIRD-PARTY.txt")
 
 # Any Linux
 name="halcyon-$version-linux-x86_64"
@@ -37,7 +37,8 @@ cat > "$work/control/control" <<C
 Package: halcyon
 Version: $version
 Architecture: amd64
-Maintainer: Halcyon contributors <halcyon@localhost>
+Maintainer: Halcyon contributors <86350811+devgalib@users.noreply.github.com>
+Homepage: https://github.com/devgalib/halcyon
 Installed-Size: $(du -sk "$root" | cut -f1)
 Depends: libc6 (>= 2.35), libgcc-s1, libasound2 | libasound2t64, libudev1, libdrm2, libvulkan1, passt, curl
 Recommends: mesa-vulkan-drivers, ffmpeg
@@ -60,7 +61,7 @@ mkdir "$work/$name"
 scripts/licenses.py x86_64-pc-windows-gnullvm > "$work/$name/THIRD-PARTY.txt"
 .local/llvm-mingw/bin/x86_64-w64-mingw32-strip -o "$work/$name/halcyon.exe" \
   "$CARGO_TARGET_DIR/x86_64-pc-windows-gnullvm/release/halcyon.exe"
-cp README.md LICENSE docs/USER_GUIDE.md crates/app/assets/NotoSans-LICENSE.txt "$work/$name/"
+cp README.md LICENSE NOTICE docs/USER_GUIDE.md crates/app/assets/NotoSans-LICENSE.txt "$work/$name/"
 rm -f "$dist/$name.zip"
 (cd "$work" && zip -qr "$dist/$name.zip" "$name")
 
