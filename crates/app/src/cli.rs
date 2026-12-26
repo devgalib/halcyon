@@ -15,7 +15,9 @@ Halcyon, an Android emulator
   halcyon set <name> key=value ...      change settings (applies at next start)
   halcyon show <name>                   show settings
   halcyon start <name>                  start in the background
-  halcyon run <name>                    start in the foreground
+  halcyon run <name>                    start in the foreground, without a window
+  halcyon view <name>                   start in a window
+  halcyon ctl <name> <command>          control an open window: tap, key, press, shot, stats
   halcyon stop|restart <name>
   halcyon clone <name> <new name>
   halcyon delete <name> --yes
@@ -88,6 +90,16 @@ pub fn run(args: &[String]) -> io::Result<()> {
             Ok(())
         }
         ["start", name] => start(&m, name),
+        ["view", name] => crate::viewer::run(m, name).map_err(io::Error::other),
+        ["ctl", name, _, ..] => {
+            let mut s = std::os::unix::net::UnixStream::connect(
+                m.run_dir().join(format!("{name}-app.sock")),
+            )
+            .map_err(|_| io::Error::other(format!("{name:?} has no open window")))?;
+            writeln!(s, "{}", args[2..].join(" "))?;
+            io::copy(&mut s, &mut io::stdout())?;
+            Ok(())
+        }
         ["run", name] => foreground(&m, name),
         ["stop", name] => m.stop(name),
         ["restart", name] => {

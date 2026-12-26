@@ -1,4 +1,9 @@
+mod audio;
 mod cli;
+mod gfx;
+mod keys;
+mod ui;
+mod viewer;
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

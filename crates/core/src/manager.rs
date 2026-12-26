@@ -58,6 +58,11 @@ impl Manager {
         &self.root
     }
 
+    /// Folder for sockets of running instances.
+    pub fn run_dir(&self) -> &Path {
+        &self.run_dir
+    }
+
     pub fn dir(&self, name: &str) -> PathBuf {
         self.root.join("instances").join(name)
     }
