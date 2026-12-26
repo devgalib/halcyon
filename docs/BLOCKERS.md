@@ -2,7 +2,7 @@
 
 | Blocker | Effect | What would clear it |
 |---|---|---|
-| No Windows PC here | The Windows program was only run under Wine with Linux's QEMU. Hypervisor Platform, sound, GPU and speed on real Windows are **untested** | A Windows 10 or 11 PC |
+| No Windows PC here | Unit tests pass on GitHub's Windows computers, but Android was only started under Wine with Linux's QEMU. Hypervisor Platform, sound, GPU and speed on real Windows are **untested** | A Windows 10 or 11 PC |
 | `sudo` needs a password | Waydroid could not be installed for a comparison; packages were not installed system-wide | The owner installs them |
 | No gamepad, and no right to simulate one | Gamepad support is written but **untested** | A gamepad |
 | Android 14's graphics driver does not work with the current gfxstream host | Android 14 draws in software, about 30 FPS | A matching gfxstream build |
@@ -17,5 +17,5 @@ Sound can have a few gaps of some milliseconds while the PC is very busy (seen i
 
 Also not checked: setting up the modern look through QEMU or on Windows (a phone set up with crosvm was started with QEMU and looked right), sound by ear (a test tone was measured at the PC's audio output instead), the download of an Android version by the
 program itself from Google's server (tested with the same files from a local copy), dropping files from a
-real file manager (tested through `halcyon ctl drop`), other graphics cards than AMD, and the `.deb` package
-on Debian or Ubuntu.
+real file manager (tested through `halcyon ctl drop`), other graphics cards than AMD. The packages
+install on Ubuntu 24.04, Debian 12 and Fedora (tested on GitHub), but Android was only started on Fedora.

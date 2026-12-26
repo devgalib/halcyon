@@ -7,6 +7,7 @@ Resume: `source scripts/env.sh`, then read this file.
 - [x] M11 packages (`scripts/package.sh`), guides
 - [x] Modern look: home screen, icons, apps, new windows, correct colours
 - [x] Own Android images (GSI): tested with `aosp_x86_64-img-17174556.zip`. Untested: Android 17 images, real locked images, sparse images
+- [x] Public repository, checks on GitHub, release workflow
 
 What is untested or limited: [BLOCKERS.md](BLOCKERS.md).
 
